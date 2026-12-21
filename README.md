@@ -9,6 +9,47 @@ An automated build system and repository for packaging universal Debian/Ubuntu (
 
 ---
 
+## Reuse the Builder in Another Repository
+
+[`scripts/build-local-deb.sh`](scripts/build-local-deb.sh) is a standalone builder for packaging files already produced by your project. Copy **just this script** into the repository that needs Debian packages; it requires Bash, standard Debian `dpkg-deb` tools, and common GNU utilities on the runner. The input directory is a package payload root: its directory structure is copied as-is into the package (for example, `payload/usr/bin/my-app` installs as `/usr/bin/my-app`).
+
+```bash
+mkdir -p payload/usr/bin
+cp path/to/your-built-program payload/usr/bin/my-app
+
+./scripts/build-local-deb.sh \
+  --name my-app \
+  --version 1.2.3 \
+  --source-dir payload \
+  --arch all \
+  --maintainer "Your Name <you@example.com>" \
+  --description "A short description of my app" \
+  --homepage "https://example.com" \
+  --out-dir dist
+```
+
+The script also accepts settings through environment variables (`PACKAGE_NAME`, `PACKAGE_VERSION`, `SOURCE_DIR`, `PACKAGE_ARCH`, `PACKAGE_REVISION`, `OUT_DIR`, `MAINTAINER`, `DESCRIPTION`, `SECTION`, `PRIORITY`, `HOMEPAGE`, and `DEPENDS`). It creates the Debian control metadata, `md5sums`, an xz-compressed `.deb`, and a SHA-256 sidecar. Set `--arch` to `all` for architecture-independent content or to a Debian architecture such as `amd64` for architecture-specific binaries.
+
+A minimal GitHub Actions build step can call the same script after checking out the repository and preparing the payload:
+
+```yaml
+- name: Build Debian package
+  run: |
+    ./scripts/build-local-deb.sh \
+      --name my-app \
+      --version "${PACKAGE_VERSION:-${GITHUB_REF_NAME#v}}" \
+      --source-dir payload \
+      --arch all \
+      --maintainer "Your Name <you@example.com>" \
+      --description "A short description of my app"
+```
+
+This example assumes the workflow runs on a version tag; set `PACKAGE_VERSION` explicitly for other triggers.
+
+The existing `scripts/build-deb.sh` remains the tmux-specific upstream-release builder; the standalone script is intended for local build outputs and portable reuse.
+
+---
+
 ## Highlights
 
 - **Daily Automated Release Monitoring:** A scheduled GitHub Actions workflow checks daily for new upstream releases from `tmux/tmux-builds`. When a new release is detected, it automatically packages `.deb` files for both architectures, verifies them, and publishes a new GitHub Release with checksums.
