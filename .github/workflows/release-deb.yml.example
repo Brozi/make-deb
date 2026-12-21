@@ -1,0 +1,64 @@
+name: Build and publish Debian package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  DEB_PACKAGE_NAME: my-app
+  DEB_SOURCE_DIR: payload
+  DEB_ARCH: all
+  DEB_REVISION: "1"
+  DEB_MAINTAINER: "Your Name <you@example.com>"
+  DEB_DESCRIPTION: "A short description of my app"
+  DEB_HOMEPAGE: "https://example.com"
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      # Add your project-specific build and staging commands here. They should
+      # create DEB_SOURCE_DIR with the package filesystem layout, such as
+      # payload/usr/bin/my-app.
+
+      - name: Build Debian package
+        env:
+          PACKAGE_VERSION: ${{ github.ref_name }}
+        run: |
+          PACKAGE_VERSION="${PACKAGE_VERSION#v}"
+          ./scripts/build-local-deb.sh \
+            --name "$DEB_PACKAGE_NAME" \
+            --version "$PACKAGE_VERSION" \
+            --source-dir "$DEB_SOURCE_DIR" \
+            --arch "$DEB_ARCH" \
+            --revision "$DEB_REVISION" \
+            --maintainer "$DEB_MAINTAINER" \
+            --description "$DEB_DESCRIPTION" \
+            --homepage "$DEB_HOMEPAGE" \
+            --out-dir dist
+
+      - name: Verify package and checksum
+        run: |
+          PACKAGE="dist/${DEB_PACKAGE_NAME}_${GITHUB_REF_NAME#v}-${DEB_REVISION}_${DEB_ARCH}.deb"
+          test -f "$PACKAGE"
+          dpkg-deb --info "$PACKAGE"
+          (cd dist && sha256sum --check "$(basename "$PACKAGE").sha256")
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.deb dist/*.sha256 --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.deb dist/*.sha256 \
+              --title "${DEB_PACKAGE_NAME} ${GITHUB_REF_NAME#v}" \
+              --generate-notes
+          fi

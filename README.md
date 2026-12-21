@@ -46,7 +46,9 @@ A minimal GitHub Actions build step can call the same script after checking out 
 
 This example assumes the workflow runs on a version tag; set `PACKAGE_VERSION` explicitly for other triggers.
 
-The existing `scripts/build-deb.sh` remains the tmux-specific upstream-release builder; the standalone script is intended for local build outputs and portable reuse.
+To publish packages automatically from version tags, copy `.github/workflows/release-deb.yml.example` to `.github/workflows/release-deb.yml` in your repository. Edit the `DEB_*` settings, add your own project build/staging commands in the marked section, and ensure the payload is laid out under `DEB_SOURCE_DIR` (default: `payload`). Then push a tag such as `v1.2.3`; the workflow builds, verifies, and attaches the `.deb` and checksum to a GitHub Release. The workflow needs `contents: write` permission to publish releases.
+
+The existing `scripts/build-deb.sh` remains the tmux-specific upstream-release builder; the standalone script and example release workflow are intended for local build outputs and portable reuse.
 
 ---
 
@@ -193,6 +195,7 @@ tmux-builder/
 │   └── workflows/
 │       ├── daily-release-check.yml  # Daily cron check & automated release publisher
 │       ├── build-deb.yml            # Manual on-demand package builder
+│       ├── release-deb.yml.example  # Copy and configure for generic tag releases
 │       └── ci.yml                   # CI test runner
 ├── debian/
 │   ├── control.template             # Debian DEBIAN/control template

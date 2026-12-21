@@ -54,4 +54,6 @@ jobs:
           test "$(dpkg-deb -f "$PACKAGE" Package)" = "portable-builder-test"
           test "$(dpkg-deb -f "$PACKAGE" Architecture)" = "all"
           dpkg-deb -c "$PACKAGE" | grep -q './usr/bin/portable-builder-test'
-          test -f "$PACKAGE.sha256"
+          (cd "$TEST_DIR/dist" && sha256sum --check "$(basename "$PACKAGE").sha256")
+          dpkg-deb -x "$PACKAGE" "$TEST_DIR/extracted"
+          test "$("$TEST_DIR/extracted/usr/bin/portable-builder-test")" = "portable-builder-test"
