@@ -34,3 +34,26 @@ jobs:
         run: |
           cd dist
           sha256sum --check *.sha256
+
+      - name: Verify standalone local package builder
+        run: |
+          TEST_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TEST_DIR"' EXIT
+          mkdir -p "$TEST_DIR/payload/usr/bin"
+          printf '#!/bin/sh\necho portable-builder-test\n' > "$TEST_DIR/payload/usr/bin/portable-builder-test"
+          chmod 0755 "$TEST_DIR/payload/usr/bin/portable-builder-test"
+          ./scripts/build-local-deb.sh \
+            --name portable-builder-test \
+            --version 1.0.0 \
+            --source-dir "$TEST_DIR/payload" \
+            --arch all \
+            --maintainer "CI <ci@example.invalid>" \
+            --description "Portable local package builder test" \
+            --out-dir "$TEST_DIR/dist"
+          PACKAGE="$TEST_DIR/dist/portable-builder-test_1.0.0-1_all.deb"
+          test "$(dpkg-deb -f "$PACKAGE" Package)" = "portable-builder-test"
+          test "$(dpkg-deb -f "$PACKAGE" Architecture)" = "all"
+          dpkg-deb -c "$PACKAGE" | grep -q './usr/bin/portable-builder-test'
+          (cd "$TEST_DIR/dist" && sha256sum --check "$(basename "$PACKAGE").sha256")
+          dpkg-deb -x "$PACKAGE" "$TEST_DIR/extracted"
+          test "$("$TEST_DIR/extracted/usr/bin/portable-builder-test")" = "portable-builder-test"
