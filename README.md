@@ -35,22 +35,22 @@ The configured package name, version, and architecture are used in the generated
 
 ### 3. Add your build and staging commands
 
-The workflow checks out your packaging repository. It does **not** automatically fetch or build your upstream source. Replace the placeholder commands in the **Build and stage application** step so it obtains the selected upstream version, builds it, and creates `DEB_SOURCE_DIR`.
+The workflow checks out both your packaging repository and the selected upstream release. The upstream source is checked out at `upstream/`; the workflow does not compile it or stage its files for you. Replace the placeholder commands in the **Build and stage application** step so it builds the checked-out source and creates `DEB_SOURCE_DIR`.
 
-The `PACKAGE_VERSION` environment variable is set to the upstream release version without a leading `v`. Stage files under their final install paths. For example, if your build system supports `DESTDIR`:
+The `PACKAGE_VERSION` environment variable is set to the upstream release version without a leading `v`, and the selected upstream tag is checked out into `upstream/`. The build step runs from the packaging repository root by default. If your build system supports `DESTDIR`, you can build from the checked-out source and stage directly into the payload:
 
 ```yaml
 - name: Build and stage application
+  working-directory: upstream
   env:
     PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
   run: |
-    # Fetch or check out your source at PACKAGE_VERSION here.
     ./configure --prefix=/usr
     make
     make DESTDIR="$GITHUB_WORKSPACE/payload" install
 ```
 
-Adapt the source checkout and build commands to your project; not every project supports `DESTDIR`. A typical payload might look like:
+Adapt the build commands to your project; not every project supports `DESTDIR`. A typical payload might look like:
 
 ```text
 payload/
