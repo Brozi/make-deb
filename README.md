@@ -1,220 +1,150 @@
-# tmux .deb Package Builder
+# Generic Debian Package Builder
 
-[![CI](https://github.com/Brozi/tmux-debian/actions/workflows/ci.yml/badge.svg)](https://github.com/Brozi/tmux-debian/actions/workflows/ci.yml)
-[![Daily Release Check](https://github.com/Brozi/tmux-debian/actions/workflows/daily-release-check.yml/badge.svg)](https://github.com/Brozi/tmux-debian/actions/workflows/daily-release-check.yml)
-[![Latest Release](https://img.shields.io/github/v/release/Brozi/tmux-debian?color=blue&label=release)](https://github.com/Brozi/tmux-debian/releases)
+[![CI](https://github.com/Brozi/make-deb/actions/workflows/ci.yml/badge.svg)](https://github.com/Brozi/make-deb/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-An automated build system and repository for packaging universal Debian/Ubuntu (`.deb`) packages of **tmux** from the official [`tmux/tmux-builds`](https://github.com/tmux/tmux-builds) releases.
+Use GitHub Actions to build Debian packages (`.deb`) and publish them to GitHub Releases. The example workflow can check for upstream releases daily, run on demand, or build when you push a version tag. You provide the commands that build your application; the included builder packages the staged files.
 
----
+Reusable files:
 
-## Reuse the Builder in Another Repository
+- [`scripts/build-local-deb.sh`](scripts/build-local-deb.sh) packages a staged filesystem tree.
+- [`.github/workflows/release-deb.yml.example`](.github/workflows/release-deb.yml.example) is a configurable workflow template for building and publishing packages.
 
-[`scripts/build-local-deb.sh`](scripts/build-local-deb.sh) is a standalone builder for packaging files already produced by your project. Copy **just this script** into the repository that needs Debian packages; it requires Bash, standard Debian `dpkg-deb` tools, and common GNU utilities on the runner. The input directory is a package payload root: its directory structure is copied as-is into the package (for example, `payload/usr/bin/my-app` installs as `/usr/bin/my-app`).
+## Set up GitHub Actions
+
+### 1. Add the reusable files
+
+Copy `scripts/build-local-deb.sh` and `.github/workflows/release-deb.yml.example` into your project, keeping the builder at `scripts/build-local-deb.sh`. Rename the workflow example to `.github/workflows/release-deb.yml`; GitHub only runs workflow files with a `.yml` or `.yaml` extension.
+
+### 2. Configure your package and upstream
+
+Edit the `env` values near the top of the workflow:
+
+| Setting | What to configure |
+| --- | --- |
+| `UPSTREAM_REPOSITORY` | Public GitHub `owner/repository` that publishes your upstream releases |
+| `DEB_PACKAGE_NAME` | Valid Debian package name, such as `my-app` |
+| `DEB_SOURCE_DIR` | Payload directory created by your build step; defaults to `payload` |
+| `DEB_ARCH` | Package architecture, such as `all`, `amd64`, or `arm64` |
+| `DEB_REVISION` | Debian packaging revision, usually `1` |
+| `DEB_MAINTAINER` | Maintainer name and email |
+| `DEB_DESCRIPTION` | Short package description |
+| `DEB_HOMEPAGE` | Project homepage |
+
+The configured package name, version, and architecture are used in the generated `.deb` filename. Choose `all` only for architecture-independent files. A workflow run builds one architecture; supporting multiple architectures requires extending the workflow to build and publish each architecture.
+
+### 3. Add your build and staging commands
+
+The workflow checks out both your packaging repository and the selected upstream release. The upstream source is checked out at `upstream/`; the workflow does not compile it or stage its files for you. Replace the placeholder commands in the **Build and stage application** step so it builds the checked-out source and creates `DEB_SOURCE_DIR`.
+
+The `PACKAGE_VERSION` environment variable is set to the upstream release version without a leading `v`, and the selected upstream tag is checked out into `upstream/`. The build step runs from the packaging repository root by default. If your build system supports `DESTDIR`, you can build from the checked-out source and stage directly into the payload:
+
+```yaml
+- name: Build and stage application
+  working-directory: upstream
+  env:
+    PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+  run: |
+    ./configure --prefix=/usr
+    make
+    make DESTDIR="$GITHUB_WORKSPACE/payload" install
+```
+
+Adapt the build commands to your project; not every project supports `DESTDIR`. A typical payload might look like:
+
+```text
+payload/
+├── usr/
+│   ├── bin/
+│   │   └── my-app
+│   └── share/doc/my-app/README
+└── etc/my-app.conf
+```
+
+`payload/usr/bin/my-app` will be installed as `/usr/bin/my-app`. Ensure executables have executable permissions. Do not include a `DEBIAN` directory; the builder creates package metadata.
+
+### 4. Allow the workflow to publish releases
+
+The workflow requests `contents: write` permission to upload packages to GitHub Releases. Enable Actions in the repository and ensure its Actions settings allow workflows to have write permissions. The workflow must be committed to the default branch for its daily schedule to run.
+
+### 5. Test with a manual run
+
+Open the repository's **Actions** tab, select the release workflow, and choose **Run workflow**. Leave `release_tag` empty to use the latest upstream release, or enter a specific tag. Check `force_build` to rebuild and replace assets when that release already exists in your packaging repository.
+
+Review the run summary and release assets. Confirm that the package installs and contains the expected files before relying on the daily schedule.
+
+## Workflow triggers and behavior
+
+The example workflow supports:
+
+- **Daily schedule:** Runs at 04:00 UTC and checks the latest published GitHub Release in `UPSTREAM_REPOSITORY`. If that tag does not already have a release in your packaging repository, the workflow builds the package and publishes it.
+- **Manual run:** Builds the latest upstream release or a specified tag. `force_build` controls whether an existing release is rebuilt and its assets replaced.
+- **Version tag push:** Pushing a tag matching `v*` runs a build for that tag. Adjust the workflow's tag filter if your project uses a different convention.
+
+The upstream release tag is also used as the release tag in the packaging repository. Choose a release strategy that avoids collisions with other tags in that repository.
+
+Scheduled checks use GitHub's `releases/latest` API: the upstream must publish GitHub Releases, and drafts and prereleases are not selected. The example is configured for public upstream repositories. For a private upstream, adapt authentication to provide access. If no upstream release is available, the workflow fails rather than selecting a tag silently.
+
+## What the builder packages
+
+[`scripts/build-local-deb.sh`](scripts/build-local-deb.sh) packages the contents of a payload directory; it does not compile your application. It accepts these options:
+
+| Option | Purpose | Default |
+| --- | --- | --- |
+| `--name` | Debian package name | Required |
+| `--version` | Upstream version | Required |
+| `--source-dir` | Staged payload directory | Required |
+| `--arch` | Debian architecture | `all` |
+| `--revision` | Debian package revision | `1` |
+| `--out-dir` | Output directory | `dist` |
+| `--maintainer` | Maintainer name and email | Required |
+| `--description` | Short package description | Required |
+| `--section` | Debian package section | `utils` |
+| `--priority` | Debian package priority | `optional` |
+| `--homepage` | Project homepage | Empty |
+| `--depends` | Comma-separated Debian runtime dependencies | Empty |
+
+The example workflow passes its package settings as command-line options. To set additional metadata such as runtime dependencies or package section, update its `Build Debian package` command to pass `--depends`, `--section`, or `--priority`. Dependency values use Debian control-file syntax, for example `libc6 (>= 2.31), curl`.
+
+The builder creates an xz-compressed package and a SHA-256 checksum sidecar. The workflow verifies the package and checksum before publishing both as release assets.
+
+## Optional: build locally
+
+Local builds are useful for testing your payload before enabling the workflow. On Debian or Ubuntu, install the packaging tools:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y dpkg-dev xz-utils
+```
+
+Stage an already-built executable, then run the builder:
 
 ```bash
 mkdir -p payload/usr/bin
-cp path/to/your-built-program payload/usr/bin/my-app
+install -m 0755 path/to/my-app payload/usr/bin/my-app
 
 ./scripts/build-local-deb.sh \
   --name my-app \
   --version 1.2.3 \
   --source-dir payload \
-  --arch all \
+  --arch amd64 \
+  --revision 1 \
   --maintainer "Your Name <you@example.com>" \
-  --description "A short description of my app" \
+  --description "A short description of my application" \
   --homepage "https://example.com" \
   --out-dir dist
 ```
 
-The script also accepts settings through environment variables (`PACKAGE_NAME`, `PACKAGE_VERSION`, `SOURCE_DIR`, `PACKAGE_ARCH`, `PACKAGE_REVISION`, `OUT_DIR`, `MAINTAINER`, `DESCRIPTION`, `SECTION`, `PRIORITY`, `HOMEPAGE`, and `DEPENDS`). It creates the Debian control metadata, `md5sums`, an xz-compressed `.deb`, and a SHA-256 sidecar. Set `--arch` to `all` for architecture-independent content or to a Debian architecture such as `amd64` for architecture-specific binaries.
-
-A minimal GitHub Actions build step can call the same script after checking out the repository and preparing the payload:
-
-```yaml
-- name: Build Debian package
-  run: |
-    ./scripts/build-local-deb.sh \
-      --name my-app \
-      --version "${PACKAGE_VERSION:-${GITHUB_REF_NAME#v}}" \
-      --source-dir payload \
-      --arch all \
-      --maintainer "Your Name <you@example.com>" \
-      --description "A short description of my app"
-```
-
-This example assumes the workflow runs on a version tag; set `PACKAGE_VERSION` explicitly for other triggers.
-
-To publish packages automatically from version tags, copy `.github/workflows/release-deb.yml.example` to `.github/workflows/release-deb.yml` in your repository. Edit the `DEB_*` settings, add your own project build/staging commands in the marked section, and ensure the payload is laid out under `DEB_SOURCE_DIR` (default: `payload`). Then push a tag such as `v1.2.3`; the workflow builds, verifies, and attaches the `.deb` and checksum to a GitHub Release. The workflow needs `contents: write` permission to publish releases.
-
-The existing `scripts/build-deb.sh` remains the tmux-specific upstream-release builder; the standalone script and example release workflow are intended for local build outputs and portable reuse.
-
----
-
-## Highlights
-
-- **Daily Automated Release Monitoring:** A scheduled GitHub Actions workflow checks daily for new upstream releases from `tmux/tmux-builds`. When a new release is detected, it automatically packages `.deb` files for both architectures, verifies them, and publishes a new GitHub Release with checksums.
-- **Universal Multi-Distribution Compatibility:** Statically compiled with `musl-libc` and packaged with standard `xz` compression (`dpkg-deb -Zxz`) to ensure flawless compatibility across older and modern Debian/Ubuntu releases without needing separate duplicate builds.
-- **Architectures Supported:**
-  - `amd64` (`x86_64`)
-  - `arm64` (`aarch64`)
-- **Proper Debian Packaging:** Includes `/usr/bin/tmux` (mode 0755), compressed man page `/usr/share/man/man1/tmux.1.gz`, standard `copyright` consolidating upstream licenses (tmux, musl, libevent, ncurses, utf8proc), and `DEBIAN/md5sums`.
-- **Easy Customization:** Package details and metadata (description, maintainer, section, priority, etc.) can be modified in [`package.env`](package.env) or [`debian/control.template`](debian/control.template).
-
----
-
-## Distribution Compatibility
-
-Because the upstream binary is statically linked and the packages use standard `xz` compression, the generated packages run universally on:
-
-| Distribution | Releases / Codename | Architecture | Status |
-| :--- | :--- | :--- | :--- |
-| **Debian** | 11 (`bullseye`), 12 (`bookworm`), 13 (`trixie`), 14 (`forky`), `sid` | `amd64`, `arm64` | Verified |
-| **Ubuntu** | 22.04 LTS (`jammy`), 24.04 LTS (`noble`), 25.10 (`questing`), 26.04 LTS (`resolute`) | `amd64`, `arm64` | Verified |
-
-> **Note on Debian 11 (Bullseye):** Debian 11's `dpkg` does not support `zstd` payload compression. By explicitly building packages with `xz` compression (`-Zxz`), these packages install seamlessly on Debian 11 as well as all modern Debian and Ubuntu releases.
-
----
-
-## Quick Start: Installing Pre-built Packages
-
-Download the `.deb` file for your architecture from the [Releases](https://github.com/Brozi/tmux-debian/releases) tab and install:
+This creates `dist/my-app_1.2.3-1_amd64.deb` and its `.sha256` sidecar. Inspect and verify them with:
 
 ```bash
-# For x86_64 / amd64:
-sudo dpkg -i tmux_<version>-1_amd64.deb
-
-# For ARM64 / aarch64:
-sudo dpkg -i tmux_<version>-1_arm64.deb
-
-# Verify installation:
-tmux -V
+dpkg-deb --info dist/my-app_1.2.3-1_amd64.deb
+dpkg-deb --contents dist/my-app_1.2.3-1_amd64.deb
+(cd dist && sha256sum --check my-app_1.2.3-1_amd64.deb.sha256)
 ```
 
----
-
-## Customizing Package Details
-
-Package metadata can be edited in [`package.env`](package.env):
-
-```bash
-PACKAGE_NAME="tmux"
-PACKAGE_REVISION="1"
-MAINTAINER="Brozi <jasiubar@gmail.com>"
-SECTION="admin"
-PRIORITY="optional"
-HOMEPAGE="https://tmux.github.io/"
-DESCRIPTION_SUMMARY="terminal multiplexer"
-```
-
-You can also customize the raw Debian control template directly in [`debian/control.template`](debian/control.template) to add fields like `Suggests:` or `Enhances:`.
-
-You can also override parameters on the fly via command-line arguments:
-```bash
-./scripts/build-deb.sh --maintainer "Your Name <you@example.com>" --revision 2
-```
-
----
-
-## Building Locally
-
-### Prerequisites
-- `dpkg-deb`, `curl`, `tar`, `gzip`, `xz-utils`, `python3` (all pre-installed on Debian/Ubuntu).
-
-### Usage
-
-```bash
-# Build the latest upstream release for your current host architecture:
-make build
-
-# Build universal packages for both amd64 and arm64:
-make build-all
-
-# Build a specific version:
-make build-all VERSION=3.8
-
-# Build the latest upstream preview (git master) build:
-make preview
-
-# Check upstream for new releases:
-make check
-
-# Test and verify built packages:
-make test
-
-# Clean build directory:
-make clean
-```
-
-All built `.deb` packages and `.sha256` checksums are placed into the `dist/` directory:
-```
-dist/
-├── tmux_3.8-1_amd64.deb
-├── tmux_3.8-1_amd64.deb.sha256
-├── tmux_3.8-1_arm64.deb
-└── tmux_3.8-1_arm64.deb.sha256
-```
-
----
-
-## Building with Docker
-
-If you are on macOS, Windows, or a non-Debian Linux system, you can build without installing any packaging tools on your host:
-
-```bash
-# Build both amd64 and arm64 packages inside a container:
-make docker-build
-
-# Or with docker compose:
-docker compose up --build
-```
-
----
-
-## Automated GitHub Actions
-
-The repository includes three automated workflows:
-
-1. **`daily-release-check.yml`:**
-   - Runs automatically on a daily cron schedule (`0 4 * * *`) and via `workflow_dispatch`.
-   - Checks `tmux/tmux-builds` for new releases.
-   - If a new release is detected, builds `amd64` and `arm64` packages, runs the test suite, and creates a new GitHub Release with the packages and `SHA256SUMS` attached.
-2. **`build-deb.yml`:**
-   - Manual workflow dispatch to build on demand for any version (`latest`, `3.8`, `preview`), target architecture, or revision.
-3. **`ci.yml`:**
-   - Continuous integration testing on pushes and pull requests to ensure build and test scripts pass cleanly.
-
----
-
-## Repository Layout
-
-```
-tmux-builder/
-├── .github/
-│   └── workflows/
-│       ├── daily-release-check.yml  # Daily cron check & automated release publisher
-│       ├── build-deb.yml            # Manual on-demand package builder
-│       ├── release-deb.yml.example  # Copy and configure for generic tag releases
-│       └── ci.yml                   # CI test runner
-├── debian/
-│   ├── control.template             # Debian DEBIAN/control template
-│   └── README.Debian                # Package documentation & static build notice
-├── scripts/
-│   ├── check-upstream.sh            # Release checker for tmux-builds
-│   ├── build-deb.sh                 # Main CLI package builder
-│   └── test-deb.sh                  # Comprehensive .deb validation suite
-├── package.env                      # Package details & metadata configuration
-├── Dockerfile                       # Containerized build environment
-├── docker-compose.yml               # Compose file for Docker builds
-├── Makefile                         # Convenient make targets
-├── LICENSE                          # MIT License
-└── README.md                        # Project documentation
-```
-
----
+Run `./scripts/build-local-deb.sh --help` for the full CLI and environment-variable options.
 
 ## License
 
-This packaging project is released under the [MIT License](LICENSE).  
-The packaged `tmux` binary and libraries are licensed under their respective open-source licenses (ISC, BSD, MIT) detailed in the package's `copyright` file.
+This project is released under the [MIT License](LICENSE). Packages created with the builder retain the licenses of their included software; include the relevant license notices in your payload.
