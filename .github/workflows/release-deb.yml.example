@@ -155,6 +155,13 @@ jobs:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
           DEB_ARCH: ${{ matrix.architecture }}
         run: |
+          DEPENDENCY_ARGS=()
+          if [[ -n "$DEB_DEPENDS" ]]; then
+            DEPENDENCY_ARGS+=(--depends "$DEB_DEPENDS")
+          fi
+          if [[ -n "$DEB_RECOMMENDS" ]]; then
+            DEPENDENCY_ARGS+=(--recommends "$DEB_RECOMMENDS")
+          fi
           ./scripts/build-local-deb.sh \
             --name "$DEB_PACKAGE_NAME" \
             --version "$PACKAGE_VERSION" \
@@ -164,8 +171,7 @@ jobs:
             --maintainer "$DEB_MAINTAINER" \
             --description "$DEB_DESCRIPTION" \
             --homepage "$DEB_HOMEPAGE" \
-            --depends "$DEB_DEPENDS" \
-            --recommends "$DEB_RECOMMENDS" \
+            "${DEPENDENCY_ARGS[@]}" \
             --out-dir dist
 
       - name: Upload architecture package
