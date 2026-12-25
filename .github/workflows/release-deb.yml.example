@@ -208,6 +208,7 @@ jobs:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
           DEB_ARCH: ${{ matrix.architecture }}
           DEB_DISTRO: ${{ matrix.distro }}
+        shell: bash
         run: |
           DEPENDENCY_ARGS=()
           if [[ -n "$DEB_DEPENDS" ]]; then
