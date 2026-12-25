@@ -37,11 +37,16 @@ env:
   DEB_SOURCE_DIR: payload
   DEB_REVISION: "1"
   DEB_MAINTAINER: "Your Name <you@example.com>"
+  DEB_SECTION: utils
+  DEB_PRIORITY: optional
   DEB_DESCRIPTION: "A short description of my app"
   DEB_DESCRIPTION_LONG: |
     A detailed description of my app.
     It can span multiple lines and paragraphs.
   DEB_HOMEPAGE: "https://example.com"
+  DEB_PROVIDES: ""
+  DEB_REPLACES: ""
+  DEB_CONFLICTS: ""
   # Debian Depends (required packages) and Recommends (suggested packages).
   DEB_DEPENDS: ""
   DEB_RECOMMENDS: ""
@@ -209,11 +214,21 @@ jobs:
           DEB_DISTRO: ${{ matrix.distro }}
         run: |
           DEPENDENCY_ARGS=()
+          RELATIONSHIP_ARGS=()
           if [[ -n "$DEB_DEPENDS" ]]; then
             DEPENDENCY_ARGS+=(--depends "$DEB_DEPENDS")
           fi
           if [[ -n "$DEB_RECOMMENDS" ]]; then
             DEPENDENCY_ARGS+=(--recommends "$DEB_RECOMMENDS")
+          fi
+          if [[ -n "$DEB_PROVIDES" ]]; then
+            RELATIONSHIP_ARGS+=(--provides "$DEB_PROVIDES")
+          fi
+          if [[ -n "$DEB_REPLACES" ]]; then
+            RELATIONSHIP_ARGS+=(--replaces "$DEB_REPLACES")
+          fi
+          if [[ -n "$DEB_CONFLICTS" ]]; then
+            RELATIONSHIP_ARGS+=(--conflicts "$DEB_CONFLICTS")
           fi
           ./scripts/build-local-deb.sh \
             --name "$DEB_PACKAGE_NAME" \
@@ -224,9 +239,12 @@ jobs:
             --revision "$DEB_REVISION" \
             --maintainer "$DEB_MAINTAINER" \
             --description "$DEB_DESCRIPTION" \
+            --section "$DEB_SECTION" \
+            --priority "$DEB_PRIORITY" \
             --description-long "$DEB_DESCRIPTION_LONG" \
             --homepage "$DEB_HOMEPAGE" \
             "${DEPENDENCY_ARGS[@]}" \
+            "${RELATIONSHIP_ARGS[@]}" \
             --out-dir dist
 
       - name: Upload architecture package
@@ -285,6 +303,8 @@ jobs:
             printf -- '- **Package:** `%s`\n' "${DEB_PACKAGE_NAME}"
             printf -- '- **Version:** `%s-%s~<distro>`\n' "${PACKAGE_VERSION}" "${DEB_REVISION}"
             printf -- '- **Maintainer:** %s\n' "${DEB_MAINTAINER}"
+            printf -- '- **Section:** `%s`\n' "${DEB_SECTION}"
+            printf -- '- **Priority:** `%s`\n' "${DEB_PRIORITY}"
             if [[ -n "${DEB_HOMEPAGE}" ]]; then
               printf -- '- **Homepage:** %s\n' "${DEB_HOMEPAGE}"
             fi
@@ -293,6 +313,15 @@ jobs:
             fi
             if [[ -n "${DEB_RECOMMENDS}" ]]; then
               printf -- '- **Recommends:** %s\n' "${DEB_RECOMMENDS}"
+            fi
+            if [[ -n "${DEB_PROVIDES}" ]]; then
+              printf -- '- **Provides:** %s\n' "${DEB_PROVIDES}"
+            fi
+            if [[ -n "${DEB_REPLACES}" ]]; then
+              printf -- '- **Replaces:** %s\n' "${DEB_REPLACES}"
+            fi
+            if [[ -n "${DEB_CONFLICTS}" ]]; then
+              printf -- '- **Conflicts:** %s\n' "${DEB_CONFLICTS}"
             fi
             printf -- '- **Architectures:** %s\n' "${ARCHITECTURES}"
             printf '\n### Distribution variants\n'

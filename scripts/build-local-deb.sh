@@ -29,11 +29,15 @@ Options:
       --homepage URL       Project homepage (or HOMEPAGE)
       --depends PACKAGES   Runtime dependencies (or DEPENDS)
       --recommends PACKAGES Recommended packages (or RECOMMENDS)
+      --provides PACKAGES  Virtual packages provided (or PROVIDES)
+      --replaces PACKAGES  Packages replaced (or REPLACES)
+      --conflicts PACKAGES Conflicting packages (or CONFLICTS)
   -h, --help               Show this help
 
 Environment equivalents: PACKAGE_NAME, PACKAGE_VERSION, PACKAGE_ARCH,
 PACKAGE_REVISION, SOURCE_DIR, OUT_DIR, MAINTAINER, DESCRIPTION, SECTION,
-PRIORITY, HOMEPAGE, DEPENDS, RECOMMENDS, DESCRIPTION_LONG, DISTRO.
+PRIORITY, HOMEPAGE, DEPENDS, RECOMMENDS, PROVIDES, REPLACES, CONFLICTS,
+DESCRIPTION_LONG, DISTRO.
 EOF
 }
 
@@ -50,6 +54,9 @@ PRIORITY="${PRIORITY:-optional}"
 HOMEPAGE="${HOMEPAGE:-}"
 DEPENDS="${DEPENDS:-}"
 RECOMMENDS="${RECOMMENDS:-}"
+PROVIDES="${PROVIDES:-}"
+REPLACES="${REPLACES:-}"
+CONFLICTS="${CONFLICTS:-}"
 DESCRIPTION_LONG="${DESCRIPTION_LONG:-${DESCRIPTION_BODY:-}}"
 DISTRO="${DISTRO:-}"
 
@@ -71,6 +78,9 @@ while [[ $# -gt 0 ]]; do
         --homepage) HOMEPAGE="${2:?Missing homepage}"; shift 2 ;;
         --depends) DEPENDS="${2:?Missing dependencies}"; shift 2 ;;
         --recommends) RECOMMENDS="${2:?Missing recommended packages}"; shift 2 ;;
+        --provides) PROVIDES="${2:?Missing provided packages}"; shift 2 ;;
+        --replaces) REPLACES="${2:?Missing replaced packages}"; shift 2 ;;
+        --conflicts) CONFLICTS="${2:?Missing conflicting packages}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Error: Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -101,7 +111,7 @@ if [[ -e "$SOURCE_DIR/DEBIAN" || -L "$SOURCE_DIR/DEBIAN" ]]; then
     exit 1
 fi
 
-for value_name in PACKAGE_NAME PACKAGE_VERSION PACKAGE_REVISION PACKAGE_ARCH MAINTAINER DESCRIPTION SECTION PRIORITY HOMEPAGE DEPENDS RECOMMENDS DISTRO; do
+for value_name in PACKAGE_NAME PACKAGE_VERSION PACKAGE_REVISION PACKAGE_ARCH MAINTAINER DESCRIPTION SECTION PRIORITY HOMEPAGE DEPENDS RECOMMENDS PROVIDES REPLACES CONFLICTS DISTRO; do
     value="${!value_name}"
     if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
         echo "Error: $value_name must not contain line breaks." >&2
@@ -154,6 +164,9 @@ INSTALLED_SIZE="$(du -sk "$BUILD_DIR" | cut -f1)"
     [[ -z "$HOMEPAGE" ]] || printf 'Homepage: %s\n' "$HOMEPAGE"
     [[ -z "$DEPENDS" ]] || printf 'Depends: %s\n' "$DEPENDS"
     [[ -z "$RECOMMENDS" ]] || printf 'Recommends: %s\n' "$RECOMMENDS"
+    [[ -z "$PROVIDES" ]] || printf 'Provides: %s\n' "$PROVIDES"
+    [[ -z "$REPLACES" ]] || printf 'Replaces: %s\n' "$REPLACES"
+    [[ -z "$CONFLICTS" ]] || printf 'Conflicts: %s\n' "$CONFLICTS"
     printf 'Description: %s\n' "$DESCRIPTION"
     if [[ -n "$DESCRIPTION_LONG" ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
