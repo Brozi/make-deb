@@ -9,6 +9,11 @@ on:
         description: "Upstream release tag to package (leave empty for the latest release)"
         required: false
         type: string
+      architectures:
+        description: "Comma-separated targets: amd64, arm64, or all"
+        required: false
+        type: string
+        default: "amd64,arm64"
       force_build:
         description: "Rebuild and update the release even if it already exists"
         required: false
@@ -24,13 +29,17 @@ permissions:
 env:
   # Set this to the public GitHub repository that publishes the upstream releases.
   UPSTREAM_REPOSITORY: owner/upstream-repo
+  # Architectures used by scheduled checks and version-tag pushes.
+  DEB_ARCHITECTURES: amd64,arm64
   DEB_PACKAGE_NAME: my-app
   DEB_SOURCE_DIR: payload
-  DEB_ARCH: all
   DEB_REVISION: "1"
   DEB_MAINTAINER: "Your Name <you@example.com>"
   DEB_DESCRIPTION: "A short description of my app"
   DEB_HOMEPAGE: "https://example.com"
+  # Debian Depends (required packages) and Recommends (suggested packages).
+  DEB_DEPENDS: ""
+  DEB_RECOMMENDS: ""
 
 jobs:
   resolve-release:
@@ -39,12 +48,14 @@ jobs:
       release_tag: ${{ steps.resolve.outputs.release_tag }}
       package_version: ${{ steps.resolve.outputs.package_version }}
       should_build: ${{ steps.resolve.outputs.should_build }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
       - name: Resolve upstream release
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+          ARCHITECTURES_INPUT: ${{ github.event.inputs.architectures }}
           FORCE_BUILD: ${{ github.event.inputs.force_build }}
         run: |
           set -euo pipefail
@@ -80,10 +91,45 @@ jobs:
           echo "package_version=${PACKAGE_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "should_build=${SHOULD_BUILD}" >> "${GITHUB_OUTPUT}"
 
-  build-and-release:
+          SELECTED_ARCHITECTURES="${ARCHITECTURES_INPUT:-${DEB_ARCHITECTURES}}"
+          IFS=',' read -r -a ARCHITECTURES <<< "${SELECTED_ARCHITECTURES}"
+          MATRIX='[]'
+          for architecture in "${ARCHITECTURES[@]}"; do
+            architecture="$(printf '%s' "${architecture}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+            case "${architecture}" in
+              amd64) runner="ubuntu-24.04" ;;
+              arm64) runner="ubuntu-24.04-arm" ;;
+              all) runner="ubuntu-24.04" ;;
+              *)
+                echo "::error::Unsupported architecture '${architecture}'. Choose amd64, arm64, or all."
+                exit 1
+                ;;
+            esac
+            if jq -e --arg architecture "${architecture}" 'any(.[]; .architecture == $architecture)' <<< "${MATRIX}" >/dev/null; then
+              echo "::error::Architecture '${architecture}' was selected more than once."
+              exit 1
+            fi
+            MATRIX="$(jq -c --arg architecture "${architecture}" --arg runner "${runner}" '. + [{architecture: $architecture, runner: $runner}]' <<< "${MATRIX}")"
+          done
+
+          if [[ "${MATRIX}" == "[]" ]]; then
+            echo "::error::Select at least one architecture."
+            exit 1
+          fi
+          if [[ "${MATRIX}" == *'"all"'* ]] && [[ "$(jq 'length' <<< "${MATRIX}")" -ne 1 ]]; then
+            echo "::error::Architecture 'all' cannot be combined with binary architectures."
+            exit 1
+          fi
+          echo "matrix=${MATRIX}" >> "${GITHUB_OUTPUT}"
+
+  build:
     needs: resolve-release
     if: needs.resolve-release.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-release.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out packaging repository
         uses: actions/checkout@v4
@@ -98,15 +144,24 @@ jobs:
       - name: Build and stage application
         env:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+          DEB_ARCH: ${{ matrix.architecture }}
         run: |
-          # The upstream source is checked out in ./upstream. Add project-specific
-          # commands to build PACKAGE_VERSION and stage it under DEB_SOURCE_DIR.
-          echo "Customize this step to build and stage ${PACKAGE_VERSION}."
+          # Add project-specific commands to build PACKAGE_VERSION natively on
+          # this runner and stage it under DEB_SOURCE_DIR.
+          echo "Customize this step to build and stage ${PACKAGE_VERSION} for ${DEB_ARCH}."
 
       - name: Build Debian package
         env:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+          DEB_ARCH: ${{ matrix.architecture }}
         run: |
+          DEPENDENCY_ARGS=()
+          if [[ -n "$DEB_DEPENDS" ]]; then
+            DEPENDENCY_ARGS+=(--depends "$DEB_DEPENDS")
+          fi
+          if [[ -n "$DEB_RECOMMENDS" ]]; then
+            DEPENDENCY_ARGS+=(--recommends "$DEB_RECOMMENDS")
+          fi
           ./scripts/build-local-deb.sh \
             --name "$DEB_PACKAGE_NAME" \
             --version "$PACKAGE_VERSION" \
@@ -116,16 +171,42 @@ jobs:
             --maintainer "$DEB_MAINTAINER" \
             --description "$DEB_DESCRIPTION" \
             --homepage "$DEB_HOMEPAGE" \
+            "${DEPENDENCY_ARGS[@]}" \
             --out-dir dist
 
-      - name: Verify package and checksum
-        env:
-          PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+      - name: Upload architecture package
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.architecture }}
+          path: |
+            dist/*.deb
+            dist/*.deb.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve-release, build]
+    if: needs.resolve-release.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download architecture packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify packages and checksums
         run: |
-          PACKAGE="dist/${DEB_PACKAGE_NAME}_${PACKAGE_VERSION}-${DEB_REVISION}_${DEB_ARCH}.deb"
-          test -f "$PACKAGE"
-          dpkg-deb --info "$PACKAGE"
-          (cd dist && sha256sum --check "$(basename "$PACKAGE").sha256")
+          shopt -s nullglob
+          packages=(dist/*.deb)
+          checksums=(dist/*.deb.sha256)
+          if (( ${#packages[@]} == 0 || ${#packages[@]} != ${#checksums[@]} )); then
+            echo "::error::Expected a package and checksum from every architecture build."
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            dpkg-deb --info "$package"
+          done
+          (cd dist && sha256sum --check ./*.sha256)
 
       - name: Publish GitHub release
         env:

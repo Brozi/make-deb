@@ -23,21 +23,23 @@ Edit the `env` values near the top of the workflow:
 | Setting | What to configure |
 | --- | --- |
 | `UPSTREAM_REPOSITORY` | Public GitHub `owner/repository` that publishes your upstream releases |
+| `DEB_ARCHITECTURES` | Comma-separated build targets used by daily checks and tag pushes, such as `amd64,arm64` |
 | `DEB_PACKAGE_NAME` | Valid Debian package name, such as `my-app` |
 | `DEB_SOURCE_DIR` | Payload directory created by your build step; defaults to `payload` |
-| `DEB_ARCH` | Package architecture, such as `all`, `amd64`, or `arm64` |
 | `DEB_REVISION` | Debian packaging revision, usually `1` |
 | `DEB_MAINTAINER` | Maintainer name and email |
 | `DEB_DESCRIPTION` | Short package description |
 | `DEB_HOMEPAGE` | Project homepage |
+| `DEB_DEPENDS` | Required runtime packages, written to Debian's `Depends` field |
+| `DEB_RECOMMENDS` | Optional recommended runtime packages, written to `Recommends` |
 
-The configured package name, version, and architecture are used in the generated `.deb` filename. Choose `all` only for architecture-independent files. A workflow run builds one architecture; supporting multiple architectures requires extending the workflow to build and publish each architecture.
+The workflow creates one native matrix job per selected architecture. `amd64` runs on `ubuntu-24.04`, and `arm64` runs on `ubuntu-24.04-arm`; each runner builds and packages its own architecture without cross-compilation. Set `DEB_ARCHITECTURES` to `amd64`, `arm64`, or `amd64,arm64` for scheduled checks and version-tag pushes. Use `all` for architecture-independent packages; it runs once on `ubuntu-24.04` and cannot be combined with other targets.
 
 ### 3. Add your build and staging commands
 
 The workflow checks out both your packaging repository and the selected upstream release. The upstream source is checked out at `upstream/`; the workflow does not compile it or stage its files for you. Replace the placeholder commands in the **Build and stage application** step so it builds the checked-out source and creates `DEB_SOURCE_DIR`.
 
-The `PACKAGE_VERSION` environment variable is set to the upstream release version without a leading `v`, and the selected upstream tag is checked out into `upstream/`. The build step runs from the packaging repository root by default. If your build system supports `DESTDIR`, you can build from the checked-out source and stage directly into the payload:
+The `PACKAGE_VERSION` environment variable is set to the upstream release version without a leading `v`, and the selected upstream tag is checked out into `upstream/`. Each matrix job runs on a native architecture runner; `DEB_ARCH` is set to that job's architecture. The build step runs from the packaging repository root by default. If your build system supports `DESTDIR`, you can build from the checked-out source and stage directly into the payload:
 
 ```yaml
 - name: Build and stage application
@@ -69,7 +71,7 @@ The workflow requests `contents: write` permission to upload packages to GitHub 
 
 ### 5. Test with a manual run
 
-Open the repository's **Actions** tab, select the release workflow, and choose **Run workflow**. Leave `release_tag` empty to use the latest upstream release, or enter a specific tag. Check `force_build` to rebuild and replace assets when that release already exists in your packaging repository.
+Open the repository's **Actions** tab, select the release workflow, and choose **Run workflow**. Leave `release_tag` empty to use the latest upstream release, or enter a specific tag. Set `architectures` to a comma-separated selection such as `amd64`, `arm64`, or `amd64,arm64`; choose `all` for architecture-independent content. Check `force_build` to rebuild and replace assets when that release already exists in your packaging repository. Each selected architecture builds as a separate matrix job; publication waits for all selected jobs to succeed and then uploads their packages together.
 
 Review the run summary and release assets. Confirm that the package installs and contains the expected files before relying on the daily schedule.
 
@@ -78,10 +80,12 @@ Review the run summary and release assets. Confirm that the package installs and
 The example workflow supports:
 
 - **Daily schedule:** Runs at 04:00 UTC and checks the latest published GitHub Release in `UPSTREAM_REPOSITORY`. If that tag does not already have a release in your packaging repository, the workflow builds the package and publishes it.
-- **Manual run:** Builds the latest upstream release or a specified tag. `force_build` controls whether an existing release is rebuilt and its assets replaced.
-- **Version tag push:** Pushing a tag matching `v*` runs a build for that tag. Adjust the workflow's tag filter if your project uses a different convention.
+- **Manual run:** Builds the latest upstream release or a specified tag for the selected `architectures`. `force_build` controls whether an existing release is rebuilt and its assets replaced.
+- **Version tag push:** Pushing a tag matching `v*` runs a build for that tag using `DEB_ARCHITECTURES`. Adjust the workflow's tag filter if your project uses a different convention.
 
 The upstream release tag is also used as the release tag in the packaging repository. Choose a release strategy that avoids collisions with other tags in that repository.
+
+The standard GitHub-hosted `ubuntu-24.04-arm` runner is available for public repositories. Private repositories need an eligible ARM64 larger runner or should remove `arm64` from the configured/selected targets. The workflow maps only `amd64`, `arm64`, and the architecture-independent `all` target; edit the matrix mapping to use another native runner.
 
 Scheduled checks use GitHub's `releases/latest` API: the upstream must publish GitHub Releases, and drafts and prereleases are not selected. The example is configured for public upstream repositories. For a private upstream, adapt authentication to provide access. If no upstream release is available, the workflow fails rather than selecting a tag silently.
 
@@ -102,9 +106,10 @@ Scheduled checks use GitHub's `releases/latest` API: the upstream must publish G
 | `--section` | Debian package section | `utils` |
 | `--priority` | Debian package priority | `optional` |
 | `--homepage` | Project homepage | Empty |
-| `--depends` | Comma-separated Debian runtime dependencies | Empty |
+| `--depends` | Required runtime packages (`Depends`; sometimes called "Requires" elsewhere) | Empty |
+| `--recommends` | Recommended runtime packages (`Recommends`) | Empty |
 
-The example workflow passes its package settings as command-line options. To set additional metadata such as runtime dependencies or package section, update its `Build Debian package` command to pass `--depends`, `--section`, or `--priority`. Dependency values use Debian control-file syntax, for example `libc6 (>= 2.31), curl`.
+The example workflow passes `DEB_DEPENDS` and `DEB_RECOMMENDS` to the builder. Set either to a comma-separated list using Debian control-file syntax, for example `libc6 (>= 2.31), curl`. Debian calls the required dependency field `Depends`; it does not have a `Requires` control field. `Recommends` lists packages that are suggested but not strictly required.
 
 The builder creates an xz-compressed package and a SHA-256 checksum sidecar. The workflow verifies the package and checksum before publishing both as release assets.
 
