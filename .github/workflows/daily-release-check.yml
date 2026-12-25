@@ -17,151 +17,226 @@ on:
         type: string
         default: ''
 
-jobs:
-  check-and-publish:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+permissions:
+  contents: read
 
+jobs:
+  resolve-release:
+    runs-on: ubuntu-latest
+    outputs:
+      latest_tag: ${{ steps.upstream.outputs.latest_tag }}
+      latest_version: ${{ steps.upstream.outputs.latest_version }}
+      should_build: ${{ steps.check_local.outputs.should_build }}
+      distro_matrix: ${{ steps.distributions.outputs.matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve configured distribution matrix
+        id: distributions
+        run: |
+          source package.env
+          read -r -a distros <<< "${TARGET_DISTRIBUTIONS//,/ }"
+          matrix='[]'
+          for distro in "${distros[@]}"; do
+            case "${distro}" in
+              bookworm) label="Debian 12 (Bookworm)" ;;
+              trixie) label="Debian 13 (Trixie)" ;;
+              noble) label="Ubuntu 24.04 LTS (Noble)" ;;
+              resolute) label="Ubuntu 26.04 LTS (Resolute)" ;;
+              *)
+                echo "::error::Unsupported target distribution '${distro}'."
+                exit 1
+                ;;
+            esac
+            if jq -e --arg distro "${distro}" 'any(.[]; .distro == $distro)' <<< "${matrix}" >/dev/null; then
+              echo "::error::Distribution '${distro}' is listed more than once."
+              exit 1
+            fi
+            matrix="$(jq -c --arg distro "${distro}" --arg distribution "${label}" \
+              '. + [{distro: $distro, distribution: $distribution}]' <<< "${matrix}")"
+          done
+          if [[ "${matrix}" == "[]" ]]; then
+            echo "::error::Set TARGET_DISTRIBUTIONS in package.env to at least one supported codename."
+            exit 1
+          fi
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
       - name: Check upstream for latest release
         id: upstream
+        env:
+          SPECIFIC_VERSION: ${{ github.event.inputs.specific_version }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -n "${{ github.event.inputs.specific_version }}" ]; then
-            TAG="v${{ github.event.inputs.specific_version }}"
-            TAG="${TAG#vv}"
-            VERSION="${TAG#v}"
+          if [ -n "${SPECIFIC_VERSION}" ]; then
+            VERSION="${SPECIFIC_VERSION#v}"
+            TAG="v${VERSION}"
             echo "latest_tag=${TAG}" >> "$GITHUB_OUTPUT"
             echo "latest_version=${VERSION}" >> "$GITHUB_OUTPUT"
             echo "Selected specific version: ${VERSION} (${TAG})"
           else
             ./scripts/check-upstream.sh
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check if release already exists in current repository
         id: check_local
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ steps.upstream.outputs.latest_tag }}
+          FORCE_BUILD: ${{ github.event.inputs.force_build }}
         run: |
-          TARGET_TAG="${{ steps.upstream.outputs.latest_tag }}"
-          FORCE="${{ github.event.inputs.force_build }}"
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${FORCE}" ]; then
-            FORCE="true"
+          if [ -z "${TARGET_TAG}" ]; then
+            echo "::error::No upstream release tag was resolved."
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -z "${FORCE_BUILD}" ]; then
+            FORCE_BUILD="true"
           fi
 
           echo "Target tag: ${TARGET_TAG}"
-          echo "Force build: ${FORCE}"
+          echo "Force build: ${FORCE_BUILD}"
 
-          if gh release view "${TARGET_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            if [ "${FORCE}" = "true" ]; then
-              echo "Release ${TARGET_TAG} already exists, but force_build is true. Rebuilding..."
+          if gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            if [ "${FORCE_BUILD}" = "true" ]; then
+              echo "Release ${TARGET_TAG} exists and force_build is true. Rebuilding..."
               echo "should_build=true" >> "$GITHUB_OUTPUT"
             else
-              echo "Release ${TARGET_TAG} already exists in ${{ github.repository }}. Skipping automated build."
+              echo "Release ${TARGET_TAG} already exists in ${GITHUB_REPOSITORY}. Skipping build."
               echo "should_build=false" >> "$GITHUB_OUTPUT"
-
-              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-                echo "### Upstream Status: Up to date" >> "$GITHUB_STEP_SUMMARY"
-                echo "The latest upstream release is **${TARGET_TAG}**, which is already published in **${{ github.repository }}**." >> "$GITHUB_STEP_SUMMARY"
-                echo "No new build was required." >> "$GITHUB_STEP_SUMMARY"
-                echo "*(To force rebuild, run manually with **force_build** checked).*" >> "$GITHUB_STEP_SUMMARY"
-              fi
+              {
+                echo "### Upstream Status: Up to date"
+                echo "The latest upstream release is **${TARGET_TAG}**, already published in **${GITHUB_REPOSITORY}**."
+                echo "No new build was required. To rebuild, run manually with **force_build** checked."
+              } >> "$GITHUB_STEP_SUMMARY"
             fi
           else
-            echo "New release detected! ${TARGET_TAG} is not yet published in ${{ github.repository }}. Proceeding with build..."
+            echo "New release detected: ${TARGET_TAG}"
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build packages for all architectures (amd64 and arm64)
-        if: steps.check_local.outputs.should_build == 'true'
-        run: |
-          TARGET_VER="${{ steps.upstream.outputs.latest_version }}"
-          echo "Building universal .deb packages for tmux ${TARGET_VER} (amd64 and arm64)..."
-          ./scripts/build-deb.sh --version "${TARGET_VER}" --arch all --out-dir dist/
+  build:
+    needs: resolve-release
+    if: needs.resolve-release.outputs.should_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-release.outputs.distro_matrix) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build packages for ${{ matrix.distribution }}
         env:
+          TARGET_VER: ${{ needs.resolve-release.outputs.latest_version }}
+          DISTRO: ${{ matrix.distro }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./scripts/build-deb.sh \
+            --version "${TARGET_VER}" \
+            --arch all \
+            --distro "${DISTRO}" \
+            --out-dir dist/
 
       - name: Test and verify packages
-        if: steps.check_local.outputs.should_build == 'true'
-        run: |
-          ./scripts/test-deb.sh dist/*.deb
+        run: ./scripts/test-deb.sh dist/*.deb
 
-      - name: Generate consolidated SHA256SUMS
-        if: steps.check_local.outputs.should_build == 'true'
-        run: |
-          cd dist
-          sha256sum tmux_*.deb > SHA256SUMS
-          cat SHA256SUMS
+      - name: Upload distro packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-packages-${{ matrix.distro }}
+          path: dist/*
+          if-no-files-found: error
 
-      - name: Publish or Update GitHub Release
-        if: steps.check_local.outputs.should_build == 'true'
-        run: |
-          TARGET_TAG="${{ steps.upstream.outputs.latest_tag }}"
-          TARGET_VER="${{ steps.upstream.outputs.latest_version }}"
+  publish:
+    needs: [resolve-release, build]
+    if: needs.resolve-release.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
+      - name: Download packages from all distro builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify packages and generate consolidated checksums
+        run: |
+          source package.env
+          read -r -a distros <<< "${TARGET_DISTRIBUTIONS//,/ }"
+          expected_packages=$((${#distros[@]} * 2))
+          packages=("dist/${PACKAGE_NAME}_"*.deb)
+          if [ "${#packages[@]}" -ne "${expected_packages}" ]; then
+            echo "::error::Expected ${expected_packages} distro/architecture packages, found ${#packages[@]}."
+            exit 1
+          fi
+          for distro in "${distros[@]}"; do
+            for arch in amd64 arm64; do
+              variants=("dist/${PACKAGE_NAME}_"*~"${distro}"_"${arch}".deb)
+              if [ "${#variants[@]}" -ne 1 ]; then
+                echo "::error::Expected one ${distro}/${arch} package, found ${#variants[@]}."
+                exit 1
+              fi
+            done
+          done
+          for package in "${packages[@]}"; do
+            dpkg-deb --info "${package}" >/dev/null
+          done
+          (cd dist && sha256sum --check ./*.deb.sha256)
+          (cd dist && sha256sum "${PACKAGE_NAME}"_*.deb > SHA256SUMS)
+
+      - name: Publish or update GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ needs.resolve-release.outputs.latest_tag }}
+          TARGET_VER: ${{ needs.resolve-release.outputs.latest_version }}
+        run: |
+          source package.env
+          RELEASE_TITLE="${PACKAGE_NAME} ${TARGET_VER}"
           NOTES_FILE="$(mktemp)"
-          echo "## tmux ${TARGET_VER} (.deb packages)" >> "${NOTES_FILE}"
-          echo "" >> "${NOTES_FILE}"
-          echo "Automated universal Debian / Ubuntu packages built from the official [tmux/tmux-builds](https://github.com/tmux/tmux-builds) release \`${TARGET_TAG}\`." >> "${NOTES_FILE}"
-          echo "" >> "${NOTES_FILE}"
-          echo "### Supported Architectures" >> "${NOTES_FILE}"
-          echo "- **amd64** (\`x86_64\`)" >> "${NOTES_FILE}"
-          echo "- **arm64** (\`aarch64\`)" >> "${NOTES_FILE}"
-          echo "" >> "${NOTES_FILE}"
-          echo "### Universal Distribution Compatibility" >> "${NOTES_FILE}"
-          echo "These packages are statically compiled with musl-libc and packaged with \`xz\` compression for universal compatibility across:" >> "${NOTES_FILE}"
-          echo "- **Debian**: 11 (Bullseye), 12 (Bookworm), 13 (Trixie), 14 (Forky), and Sid" >> "${NOTES_FILE}"
-          echo "- **Ubuntu**: 22.04 LTS (Jammy), 24.04 LTS (Noble), 25.10 (Questing), 26.04 LTS (Resolute)" >> "${NOTES_FILE}"
-          echo "" >> "${NOTES_FILE}"
-          echo "### Installation" >> "${NOTES_FILE}"
-          echo "\`\`\`bash" >> "${NOTES_FILE}"
-          echo "sudo dpkg -i tmux_${TARGET_VER}-1_<arch>.deb" >> "${NOTES_FILE}"
-          echo "\`\`\`" >> "${NOTES_FILE}"
+          ./scripts/generate-release-notes.sh "${TARGET_VER}" all > "${NOTES_FILE}"
 
-          if gh release view "${TARGET_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          if gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "Release ${TARGET_TAG} exists. Updating release notes and assets..."
-            gh release edit "${TARGET_TAG}" --repo "${{ github.repository }}" --title "tmux ${TARGET_VER}" --notes-file "${NOTES_FILE}"
-            gh release upload "${TARGET_TAG}" dist/* --repo "${{ github.repository }}" --clobber
+            gh release edit "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}"
+            gh release upload "${TARGET_TAG}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber
           else
             echo "Creating GitHub Release ${TARGET_TAG}..."
             gh release create "${TARGET_TAG}" dist/* \
-              --repo "${{ github.repository }}" \
-              --title "tmux ${TARGET_VER}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${RELEASE_TITLE}" \
               --notes-file "${NOTES_FILE}"
           fi
           rm -f "${NOTES_FILE}"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Write GitHub Step Summary
-        if: steps.check_local.outputs.should_build == 'true'
+        env:
+          TARGET_TAG: ${{ needs.resolve-release.outputs.latest_tag }}
+          TARGET_VER: ${{ needs.resolve-release.outputs.latest_version }}
         run: |
-          TARGET_TAG="${{ steps.upstream.outputs.latest_tag }}"
-          TARGET_VER="${{ steps.upstream.outputs.latest_version }}"
+          source package.env
+          read -r -a distros <<< "${TARGET_DISTRIBUTIONS//,/ }"
+          distro_list="${distros[*]}"
+          {
+            echo "### Release Published Successfully!"
+            echo "- **Release Tag:** [${TARGET_TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TARGET_TAG})"
+            echo "- **Package:** \`${PACKAGE_NAME}\` \`${TARGET_VER}\`"
+            echo "- **Variants:** ${distro_list} across amd64/arm64."
+            echo ""
+            echo "### Checksums"
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            echo "### Release Published Successfully!" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **Release Tag:** [${TARGET_TAG}](https://github.com/${{ github.repository }}/releases/tag/${TARGET_TAG})" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **tmux Version:** \`${TARGET_VER}\`" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **Packages Built:**" >> "$GITHUB_STEP_SUMMARY"
-            echo "  - \`dist/tmux_${TARGET_VER}-1_amd64.deb\`" >> "$GITHUB_STEP_SUMMARY"
-            echo "  - \`dist/tmux_${TARGET_VER}-1_arm64.deb\`" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "### Checksums" >> "$GITHUB_STEP_SUMMARY"
-            echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
-            cat dist/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-            echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload artifacts
-        if: steps.check_local.outputs.should_build == 'true'
+      - name: Upload combined package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tmux-deb-${{ steps.upstream.outputs.latest_version }}
+          name: deb-packages-${{ needs.resolve-release.outputs.latest_version }}
           path: dist/*
+          if-no-files-found: error

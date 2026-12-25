@@ -31,11 +31,16 @@ env:
   UPSTREAM_REPOSITORY: owner/upstream-repo
   # Architectures used by scheduled checks and version-tag pushes.
   DEB_ARCHITECTURES: amd64,arm64
+  # Comma-separated Debian/Ubuntu codenames to build for.
+  TARGET_DISTRIBUTIONS: bookworm,trixie,noble,resolute
   DEB_PACKAGE_NAME: my-app
   DEB_SOURCE_DIR: payload
   DEB_REVISION: "1"
   DEB_MAINTAINER: "Your Name <you@example.com>"
   DEB_DESCRIPTION: "A short description of my app"
+  DEB_DESCRIPTION_LONG: |
+    A detailed description of my app.
+    It can span multiple lines and paragraphs.
   DEB_HOMEPAGE: "https://example.com"
   # Debian Depends (required packages) and Recommends (suggested packages).
   DEB_DEPENDS: ""
@@ -93,30 +98,67 @@ jobs:
 
           SELECTED_ARCHITECTURES="${ARCHITECTURES_INPUT:-${DEB_ARCHITECTURES}}"
           IFS=',' read -r -a ARCHITECTURES <<< "${SELECTED_ARCHITECTURES}"
+          SELECTED_DISTRIBUTIONS="${TARGET_DISTRIBUTIONS//,/ }"
+          read -r -a DISTRIBUTIONS <<< "${SELECTED_DISTRIBUTIONS}"
+          if [[ "${#DISTRIBUTIONS[@]}" -eq 0 ]]; then
+            echo "::error::Set TARGET_DISTRIBUTIONS to at least one supported codename."
+            exit 1
+          fi
+
           MATRIX='[]'
+          declare -A SEEN_ARCHITECTURES=()
+          declare -A SEEN_DISTRIBUTIONS=()
+          HAS_ALL_ARCHITECTURE=false
           for architecture in "${ARCHITECTURES[@]}"; do
             architecture="$(printf '%s' "${architecture}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
             case "${architecture}" in
               amd64) runner="ubuntu-24.04" ;;
               arm64) runner="ubuntu-24.04-arm" ;;
-              all) runner="ubuntu-24.04" ;;
+              all) runner="ubuntu-24.04"; HAS_ALL_ARCHITECTURE=true ;;
               *)
                 echo "::error::Unsupported architecture '${architecture}'. Choose amd64, arm64, or all."
                 exit 1
                 ;;
             esac
-            if jq -e --arg architecture "${architecture}" 'any(.[]; .architecture == $architecture)' <<< "${MATRIX}" >/dev/null; then
+            if [[ -n "${SEEN_ARCHITECTURES[$architecture]:-}" ]]; then
               echo "::error::Architecture '${architecture}' was selected more than once."
               exit 1
             fi
-            MATRIX="$(jq -c --arg architecture "${architecture}" --arg runner "${runner}" '. + [{architecture: $architecture, runner: $runner}]' <<< "${MATRIX}")"
+            SEEN_ARCHITECTURES["$architecture"]=1
+
+            for distro in "${DISTRIBUTIONS[@]}"; do
+              distro="$(printf '%s' "${distro}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              case "${distro}" in
+                bookworm) image="debian:bookworm-slim" ;;
+                trixie) image="debian:trixie-slim" ;;
+                noble) image="ubuntu:noble" ;;
+                resolute) image="ubuntu:resolute" ;;
+                *)
+                  echo "::error::Unsupported distribution '${distro}'. Choose bookworm, trixie, noble, or resolute."
+                  exit 1
+                  ;;
+              esac
+              if [[ -n "${SEEN_DISTRIBUTIONS[$distro]:-}" ]]; then
+                echo "::error::Distribution '${distro}' was selected more than once."
+                exit 1
+              fi
+              SEEN_DISTRIBUTIONS["$distro"]=1
+              MATRIX="$(jq -c \
+                --arg architecture "${architecture}" \
+                --arg runner "${runner}" \
+                --arg distro "${distro}" \
+                --arg image "${image}" \
+                '. + [{architecture: $architecture, runner: $runner, distro: $distro, image: $image}]' \
+                <<< "${MATRIX}")"
+            done
+            SEEN_DISTRIBUTIONS=()
           done
 
           if [[ "${MATRIX}" == "[]" ]]; then
             echo "::error::Select at least one architecture."
             exit 1
           fi
-          if [[ "${MATRIX}" == *'"all"'* ]] && [[ "$(jq 'length' <<< "${MATRIX}")" -ne 1 ]]; then
+          if [[ "${HAS_ALL_ARCHITECTURE}" == "true" ]] && [[ "${#ARCHITECTURES[@]}" -ne 1 ]]; then
             echo "::error::Architecture 'all' cannot be combined with binary architectures."
             exit 1
           fi
@@ -130,9 +172,18 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.resolve-release.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+      options: --user root
     steps:
       - name: Check out packaging repository
         uses: actions/checkout@v4
+
+      - name: Install packaging tools in target distribution
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates dpkg-dev git xz-utils
 
       - name: Check out upstream application
         uses: actions/checkout@v4
@@ -145,15 +196,17 @@ jobs:
         env:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
           DEB_ARCH: ${{ matrix.architecture }}
+          DEB_DISTRO: ${{ matrix.distro }}
         run: |
-          # Add project-specific commands to build PACKAGE_VERSION natively on
-          # this runner and stage it under DEB_SOURCE_DIR.
-          echo "Customize this step to build and stage ${PACKAGE_VERSION} for ${DEB_ARCH}."
+          # Add project-specific commands to build PACKAGE_VERSION natively in
+          # the selected distribution container and stage it under DEB_SOURCE_DIR.
+          echo "Customize this step to build and stage ${PACKAGE_VERSION} for ${DEB_ARCH} on ${DEB_DISTRO}."
 
       - name: Build Debian package
         env:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
           DEB_ARCH: ${{ matrix.architecture }}
+          DEB_DISTRO: ${{ matrix.distro }}
         run: |
           DEPENDENCY_ARGS=()
           if [[ -n "$DEB_DEPENDS" ]]; then
@@ -167,9 +220,11 @@ jobs:
             --version "$PACKAGE_VERSION" \
             --source-dir "$DEB_SOURCE_DIR" \
             --arch "$DEB_ARCH" \
+            --distro "$DEB_DISTRO" \
             --revision "$DEB_REVISION" \
             --maintainer "$DEB_MAINTAINER" \
             --description "$DEB_DESCRIPTION" \
+            --description-long "$DEB_DESCRIPTION_LONG" \
             --homepage "$DEB_HOMEPAGE" \
             "${DEPENDENCY_ARGS[@]}" \
             --out-dir dist
@@ -177,7 +232,7 @@ jobs:
       - name: Upload architecture package
         uses: actions/upload-artifact@v4
         with:
-          name: deb-${{ matrix.architecture }}
+          name: deb-${{ matrix.distro }}-${{ matrix.architecture }}
           path: |
             dist/*.deb
             dist/*.deb.sha256
@@ -195,12 +250,15 @@ jobs:
           merge-multiple: true
 
       - name: Verify packages and checksums
+        env:
+          MATRIX: ${{ needs.resolve-release.outputs.matrix }}
         run: |
           shopt -s nullglob
           packages=(dist/*.deb)
           checksums=(dist/*.deb.sha256)
-          if (( ${#packages[@]} == 0 || ${#packages[@]} != ${#checksums[@]} )); then
-            echo "::error::Expected a package and checksum from every architecture build."
+          expected_packages="$(jq 'length' <<< "${MATRIX}")"
+          if (( ${#packages[@]} != expected_packages || ${#checksums[@]} != expected_packages )); then
+            echo "::error::Expected ${expected_packages} packages and checksums from the distro/architecture builds."
             exit 1
           fi
           for package in "${packages[@]}"; do
@@ -213,12 +271,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+          MATRIX: ${{ needs.resolve-release.outputs.matrix }}
         run: |
+          NOTES_FILE="$(mktemp)"
+          ARCHITECTURES="$(jq -r '[.[].architecture] | unique | join(", ")' <<< "${MATRIX}")"
+          {
+            printf '## %s %s Debian packages\n\n' "${DEB_PACKAGE_NAME}" "${PACKAGE_VERSION}"
+            printf '%s\n\n' "${DEB_DESCRIPTION}"
+            if [[ -n "${DEB_DESCRIPTION_LONG}" ]]; then
+              printf '%s\n\n' "${DEB_DESCRIPTION_LONG}"
+            fi
+            printf '### Package details\n'
+            printf -- '- **Package:** `%s`\n' "${DEB_PACKAGE_NAME}"
+            printf -- '- **Version:** `%s-%s~<distro>`\n' "${PACKAGE_VERSION}" "${DEB_REVISION}"
+            printf -- '- **Maintainer:** %s\n' "${DEB_MAINTAINER}"
+            if [[ -n "${DEB_HOMEPAGE}" ]]; then
+              printf -- '- **Homepage:** %s\n' "${DEB_HOMEPAGE}"
+            fi
+            if [[ -n "${DEB_DEPENDS}" ]]; then
+              printf -- '- **Depends:** %s\n' "${DEB_DEPENDS}"
+            fi
+            if [[ -n "${DEB_RECOMMENDS}" ]]; then
+              printf -- '- **Recommends:** %s\n' "${DEB_RECOMMENDS}"
+            fi
+            printf -- '- **Architectures:** %s\n' "${ARCHITECTURES}"
+            printf '\n### Distribution variants\n'
+            while IFS= read -r distro; do
+              case "${distro}" in
+                bookworm) label="Debian 12 (Bookworm)" ;;
+                trixie) label="Debian 13 (Trixie)" ;;
+                noble) label="Ubuntu 24.04 LTS (Noble)" ;;
+                resolute) label="Ubuntu 26.04 LTS (Resolute)" ;;
+              esac
+              printf -- '- **%s** (`~%s`)\n' "${label}" "${distro}"
+            done < <(jq -r '[.[].distro] | unique[]' <<< "${MATRIX}")
+            printf '\n### Installation\n'
+            printf 'Choose the package matching your distribution and architecture:\n\n'
+            printf '```bash\nsudo dpkg -i %s_<version>-%s~<distro>_<arch>.deb\n```\n' \
+              "${DEB_PACKAGE_NAME}" "${DEB_REVISION}"
+          } > "${NOTES_FILE}"
+
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/*.deb dist/*.sha256 --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "${DEB_PACKAGE_NAME} ${PACKAGE_VERSION}" --notes-file "$NOTES_FILE"
+            gh release upload "$RELEASE_TAG" dist/*.deb dist/*.deb.sha256 --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$RELEASE_TAG" dist/*.deb dist/*.sha256 \
+            gh release create "$RELEASE_TAG" dist/*.deb dist/*.deb.sha256 \
               --repo "$GITHUB_REPOSITORY" \
               --title "${DEB_PACKAGE_NAME} ${PACKAGE_VERSION}" \
-              --generate-notes
+              --notes-file "$NOTES_FILE"
           fi
+          rm -f "$NOTES_FILE"
