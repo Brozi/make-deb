@@ -183,7 +183,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates dpkg-dev git xz-utils
+            ca-certificates dpkg-dev git xz-utils curl
 
       - name: Check out upstream application
         uses: actions/checkout@v4
