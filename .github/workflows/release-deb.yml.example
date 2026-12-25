@@ -37,6 +37,9 @@ env:
   DEB_MAINTAINER: "Your Name <you@example.com>"
   DEB_DESCRIPTION: "A short description of my app"
   DEB_HOMEPAGE: "https://example.com"
+  # Debian Depends (required packages) and Recommends (suggested packages).
+  DEB_DEPENDS: ""
+  DEB_RECOMMENDS: ""
 
 jobs:
   resolve-release:
@@ -161,6 +164,8 @@ jobs:
             --maintainer "$DEB_MAINTAINER" \
             --description "$DEB_DESCRIPTION" \
             --homepage "$DEB_HOMEPAGE" \
+            --depends "$DEB_DEPENDS" \
+            --recommends "$DEB_RECOMMENDS" \
             --out-dir dist
 
       - name: Upload architecture package

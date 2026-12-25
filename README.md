@@ -30,6 +30,8 @@ Edit the `env` values near the top of the workflow:
 | `DEB_MAINTAINER` | Maintainer name and email |
 | `DEB_DESCRIPTION` | Short package description |
 | `DEB_HOMEPAGE` | Project homepage |
+| `DEB_DEPENDS` | Required runtime packages, written to Debian's `Depends` field |
+| `DEB_RECOMMENDS` | Optional recommended runtime packages, written to `Recommends` |
 
 The workflow creates one native matrix job per selected architecture. `amd64` runs on `ubuntu-24.04`, and `arm64` runs on `ubuntu-24.04-arm`; each runner builds and packages its own architecture without cross-compilation. Set `DEB_ARCHITECTURES` to `amd64`, `arm64`, or `amd64,arm64` for scheduled checks and version-tag pushes. Use `all` for architecture-independent packages; it runs once on `ubuntu-24.04` and cannot be combined with other targets.
 
@@ -104,9 +106,10 @@ Scheduled checks use GitHub's `releases/latest` API: the upstream must publish G
 | `--section` | Debian package section | `utils` |
 | `--priority` | Debian package priority | `optional` |
 | `--homepage` | Project homepage | Empty |
-| `--depends` | Comma-separated Debian runtime dependencies | Empty |
+| `--depends` | Required runtime packages (`Depends`; sometimes called "Requires" elsewhere) | Empty |
+| `--recommends` | Recommended runtime packages (`Recommends`) | Empty |
 
-The example workflow passes its package settings as command-line options. To set additional metadata such as runtime dependencies or package section, update its `Build Debian package` command to pass `--depends`, `--section`, or `--priority`. Dependency values use Debian control-file syntax, for example `libc6 (>= 2.31), curl`.
+The example workflow passes `DEB_DEPENDS` and `DEB_RECOMMENDS` to the builder. Set either to a comma-separated list using Debian control-file syntax, for example `libc6 (>= 2.31), curl`. Debian calls the required dependency field `Depends`; it does not have a `Requires` control field. `Recommends` lists packages that are suggested but not strictly required.
 
 The builder creates an xz-compressed package and a SHA-256 checksum sidecar. The workflow verifies the package and checksum before publishing both as release assets.
 

@@ -49,10 +49,14 @@ jobs:
             --arch all \
             --maintainer "CI <ci@example.invalid>" \
             --description "Portable local package builder test" \
+            --depends "libc6 (>= 2.31)" \
+            --recommends "ca-certificates" \
             --out-dir "$TEST_DIR/dist"
           PACKAGE="$TEST_DIR/dist/portable-builder-test_1.0.0-1_all.deb"
           test "$(dpkg-deb -f "$PACKAGE" Package)" = "portable-builder-test"
           test "$(dpkg-deb -f "$PACKAGE" Architecture)" = "all"
+          test "$(dpkg-deb -f "$PACKAGE" Depends)" = "libc6 (>= 2.31)"
+          test "$(dpkg-deb -f "$PACKAGE" Recommends)" = "ca-certificates"
           dpkg-deb -c "$PACKAGE" | grep -q './usr/bin/portable-builder-test'
           (cd "$TEST_DIR/dist" && sha256sum --check "$(basename "$PACKAGE").sha256")
           dpkg-deb -x "$PACKAGE" "$TEST_DIR/extracted"

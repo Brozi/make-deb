@@ -23,11 +23,12 @@ Options:
       --priority PRIORITY  Debian priority (default: optional)
       --homepage URL       Project homepage (or HOMEPAGE)
       --depends PACKAGES   Runtime dependencies (or DEPENDS)
+      --recommends PACKAGES Recommended packages (or RECOMMENDS)
   -h, --help               Show this help
 
 Environment equivalents: PACKAGE_NAME, PACKAGE_VERSION, PACKAGE_ARCH,
 PACKAGE_REVISION, SOURCE_DIR, OUT_DIR, MAINTAINER, DESCRIPTION, SECTION,
-PRIORITY, HOMEPAGE, DEPENDS.
+PRIORITY, HOMEPAGE, DEPENDS, RECOMMENDS.
 EOF
 }
 
@@ -43,6 +44,7 @@ SECTION="${SECTION:-utils}"
 PRIORITY="${PRIORITY:-optional}"
 HOMEPAGE="${HOMEPAGE:-}"
 DEPENDS="${DEPENDS:-}"
+RECOMMENDS="${RECOMMENDS:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -58,6 +60,7 @@ while [[ $# -gt 0 ]]; do
         --priority) PRIORITY="${2:?Missing priority}"; shift 2 ;;
         --homepage) HOMEPAGE="${2:?Missing homepage}"; shift 2 ;;
         --depends) DEPENDS="${2:?Missing dependencies}"; shift 2 ;;
+        --recommends) RECOMMENDS="${2:?Missing recommended packages}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Error: Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -88,7 +91,7 @@ if [[ -e "$SOURCE_DIR/DEBIAN" || -L "$SOURCE_DIR/DEBIAN" ]]; then
     exit 1
 fi
 
-for value_name in PACKAGE_NAME PACKAGE_VERSION PACKAGE_REVISION PACKAGE_ARCH MAINTAINER DESCRIPTION SECTION PRIORITY HOMEPAGE DEPENDS; do
+for value_name in PACKAGE_NAME PACKAGE_VERSION PACKAGE_REVISION PACKAGE_ARCH MAINTAINER DESCRIPTION SECTION PRIORITY HOMEPAGE DEPENDS RECOMMENDS; do
     value="${!value_name}"
     if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
         echo "Error: $value_name must not contain line breaks." >&2
@@ -133,6 +136,7 @@ INSTALLED_SIZE="$(du -sk "$BUILD_DIR" | cut -f1)"
     printf 'Priority: %s\n' "$PRIORITY"
     [[ -z "$HOMEPAGE" ]] || printf 'Homepage: %s\n' "$HOMEPAGE"
     [[ -z "$DEPENDS" ]] || printf 'Depends: %s\n' "$DEPENDS"
+    [[ -z "$RECOMMENDS" ]] || printf 'Recommends: %s\n' "$RECOMMENDS"
     printf 'Description: %s\n' "$DESCRIPTION"
 } > "$BUILD_DIR/DEBIAN/control"
 
