@@ -197,6 +197,7 @@ jobs:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
           DEB_ARCH: ${{ matrix.architecture }}
           DEB_DISTRO: ${{ matrix.distro }}
+        shell: bash
         run: |
           # Add project-specific commands to build PACKAGE_VERSION natively in
           # the selected distribution container and stage it under DEB_SOURCE_DIR.
