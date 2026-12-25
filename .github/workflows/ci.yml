@@ -4,7 +4,6 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
 
 jobs:
   test-build:
@@ -13,27 +12,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Check upstream monitor script
-        run: |
-          ./scripts/check-upstream.sh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build latest packages (all architectures)
-        run: |
-          ./scripts/build-deb.sh --version latest --arch all --out-dir dist/
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Run test suite
-        run: |
-          ./scripts/test-deb.sh dist/*.deb
-
-      - name: Verify checksums
-        run: |
-          cd dist
-          sha256sum --check *.sha256
 
       - name: Verify standalone local package builder
         run: |
@@ -50,25 +28,28 @@ jobs:
             --distro bookworm \
             --maintainer "CI <ci@example.invalid>" \
             --description "Portable local package builder test" \
+            --section utils \
+            --priority optional \
             --description-long $'A portable package used to verify metadata and contents.\nThis line should appear in the extended description.' \
             --depends "libc6 (>= 2.31)" \
             --recommends "ca-certificates" \
+            --provides "portable-builder-test-virtual" \
+            --replaces "obsolete-builder-test" \
+            --conflicts "conflicting-builder-test" \
             --out-dir "$TEST_DIR/dist"
           PACKAGE="$TEST_DIR/dist/portable-builder-test_1.0.0-1~bookworm_all.deb"
           test "$(dpkg-deb -f "$PACKAGE" Package)" = "portable-builder-test"
           test "$(dpkg-deb -f "$PACKAGE" Version)" = "1.0.0-1~bookworm"
           test "$(dpkg-deb -f "$PACKAGE" Architecture)" = "all"
+          test "$(dpkg-deb -f "$PACKAGE" Section)" = "utils"
+          test "$(dpkg-deb -f "$PACKAGE" Priority)" = "optional"
           test "$(dpkg-deb -f "$PACKAGE" Depends)" = "libc6 (>= 2.31)"
           test "$(dpkg-deb -f "$PACKAGE" Recommends)" = "ca-certificates"
+          test "$(dpkg-deb -f "$PACKAGE" Provides)" = "portable-builder-test-virtual"
+          test "$(dpkg-deb -f "$PACKAGE" Replaces)" = "obsolete-builder-test"
+          test "$(dpkg-deb -f "$PACKAGE" Conflicts)" = "conflicting-builder-test"
           dpkg-deb -f "$PACKAGE" Description | grep -q 'A portable package used to verify metadata and contents.'
           dpkg-deb -c "$PACKAGE" | grep -q './usr/bin/portable-builder-test'
           (cd "$TEST_DIR/dist" && sha256sum --check "$(basename "$PACKAGE").sha256")
           dpkg-deb -x "$PACKAGE" "$TEST_DIR/extracted"
           test "$("$TEST_DIR/extracted/usr/bin/portable-builder-test")" = "portable-builder-test"
-
-      - name: Verify generic release notes
-        run: |
-          NOTES="$(PACKAGE_NAME=sample-app PACKAGE_REVISION=3 MAINTAINER='Build Bot <bot@example.invalid>' HOMEPAGE='https://example.invalid' DESCRIPTION_SUMMARY='A sample package' DESCRIPTION_BODY='Extended details.' TARGET_DISTRIBUTIONS='bookworm,resolute' ./scripts/generate-release-notes.sh 2.4 all 3)"
-          grep -q '^## sample-app 2.4 Debian packages$' <<< "$NOTES"
-          grep -q 'sample-app_2.4-3~<distro>_<arch>.deb' <<< "$NOTES"
-          ! grep -q tmux <<< "$NOTES"

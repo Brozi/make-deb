@@ -29,11 +29,16 @@ Edit the `env` values near the top of the workflow:
 | `DEB_SOURCE_DIR` | Payload directory created by your build step; defaults to `payload` |
 | `DEB_REVISION` | Debian packaging revision, usually `1` |
 | `DEB_MAINTAINER` | Maintainer name and email |
+| `DEB_SECTION` | Debian package section, such as `utils` |
+| `DEB_PRIORITY` | Debian package priority, usually `optional` |
 | `DEB_DESCRIPTION` | Short package description |
 | `DEB_DESCRIPTION_LONG` | Extended package description |
 | `DEB_HOMEPAGE` | Project homepage |
 | `DEB_DEPENDS` | Required runtime packages, written to Debian's `Depends` field |
 | `DEB_RECOMMENDS` | Optional recommended runtime packages, written to `Recommends` |
+| `DEB_PROVIDES` | Virtual packages provided, written to `Provides` |
+| `DEB_REPLACES` | Packages replaced, written to `Replaces` |
+| `DEB_CONFLICTS` | Packages that cannot be installed alongside this package |
 
 The workflow creates one matrix job per selected architecture and distribution. `amd64` runs on `ubuntu-24.04`, and `arm64` runs on `ubuntu-24.04-arm`; each job builds natively inside the selected Debian/Ubuntu container. Set `DEB_ARCHITECTURES` to `amd64`, `arm64`, or `amd64,arm64` and `TARGET_DISTRIBUTIONS` to a comma-separated list of supported codenames. Use `all` for architecture-independent packages; it cannot be combined with `amd64` or `arm64`.
 
@@ -95,16 +100,6 @@ The standard GitHub-hosted `ubuntu-24.04-arm` runner is available for public rep
 
 Scheduled checks use GitHub's `releases/latest` API: the upstream must publish GitHub Releases, and drafts and prereleases are not selected. The example is configured for public upstream repositories. For a private upstream, adapt authentication to provide access. If no upstream release is available, the workflow fails rather than selecting a tag silently.
 
-## Configure this repository's distro variants
-
-The built-in daily and manual release workflows read `TARGET_DISTRIBUTIONS` from `package.env`. Set it to a comma-separated list of supported codenames to control which distro variants are built:
-
-```bash
-TARGET_DISTRIBUTIONS="${TARGET_DISTRIBUTIONS:-bookworm,trixie,noble,resolute}"
-```
-
-Supported values are `bookworm`, `trixie`, `noble`, and `resolute`. Each selected target gets packages for the selected architecture(s), with the codename in the Debian version suffix (for example, `~noble`). Release notes are generated from package metadata in `package.env`, including its descriptions, maintainer, homepage, section, priority, and the configured distro list.
-
 ## What the builder packages
 
 [`scripts/build-local-deb.sh`](scripts/build-local-deb.sh) packages the contents of a payload directory; it does not compile your application. It accepts these options:
@@ -126,8 +121,11 @@ Supported values are `bookworm`, `trixie`, `noble`, and `resolute`. Each selecte
 | `--homepage` | Project homepage | Empty |
 | `--depends` | Required runtime packages (`Depends`; sometimes called "Requires" elsewhere) | Empty |
 | `--recommends` | Recommended runtime packages (`Recommends`) | Empty |
+| `--provides` | Virtual packages provided (`Provides`) | Empty |
+| `--replaces` | Packages replaced (`Replaces`) | Empty |
+| `--conflicts` | Conflicting packages (`Conflicts`) | Empty |
 
-The example workflow passes `DEB_DEPENDS` and `DEB_RECOMMENDS` to the builder. Set either to a comma-separated list using Debian control-file syntax, for example `libc6 (>= 2.31), curl`. Debian calls the required dependency field `Depends`; it does not have a `Requires` control field. `Recommends` lists packages that are suggested but not strictly required.
+The example workflow maps each package metadata variable to its Debian control field. Set relationship fields to comma-separated values using Debian control-file syntax, for example `libc6 (>= 2.31), curl`. Debian calls the required dependency field `Depends`; it does not have a `Requires` control field. `Recommends` lists packages that are suggested but not strictly required.
 
 The builder creates an xz-compressed package and a SHA-256 checksum sidecar. The workflow verifies the package and checksum before publishing both as release assets.
 
