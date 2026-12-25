@@ -47,17 +47,28 @@ jobs:
             --version 1.0.0 \
             --source-dir "$TEST_DIR/payload" \
             --arch all \
+            --distro bookworm \
             --maintainer "CI <ci@example.invalid>" \
             --description "Portable local package builder test" \
+            --description-long $'A portable package used to verify metadata and contents.\nThis line should appear in the extended description.' \
             --depends "libc6 (>= 2.31)" \
             --recommends "ca-certificates" \
             --out-dir "$TEST_DIR/dist"
-          PACKAGE="$TEST_DIR/dist/portable-builder-test_1.0.0-1_all.deb"
+          PACKAGE="$TEST_DIR/dist/portable-builder-test_1.0.0-1~bookworm_all.deb"
           test "$(dpkg-deb -f "$PACKAGE" Package)" = "portable-builder-test"
+          test "$(dpkg-deb -f "$PACKAGE" Version)" = "1.0.0-1~bookworm"
           test "$(dpkg-deb -f "$PACKAGE" Architecture)" = "all"
           test "$(dpkg-deb -f "$PACKAGE" Depends)" = "libc6 (>= 2.31)"
           test "$(dpkg-deb -f "$PACKAGE" Recommends)" = "ca-certificates"
+          dpkg-deb -f "$PACKAGE" Description | grep -q 'A portable package used to verify metadata and contents.'
           dpkg-deb -c "$PACKAGE" | grep -q './usr/bin/portable-builder-test'
           (cd "$TEST_DIR/dist" && sha256sum --check "$(basename "$PACKAGE").sha256")
           dpkg-deb -x "$PACKAGE" "$TEST_DIR/extracted"
           test "$("$TEST_DIR/extracted/usr/bin/portable-builder-test")" = "portable-builder-test"
+
+      - name: Verify generic release notes
+        run: |
+          NOTES="$(PACKAGE_NAME=sample-app PACKAGE_REVISION=3 MAINTAINER='Build Bot <bot@example.invalid>' HOMEPAGE='https://example.invalid' DESCRIPTION_SUMMARY='A sample package' DESCRIPTION_BODY='Extended details.' TARGET_DISTRIBUTIONS='bookworm,resolute' ./scripts/generate-release-notes.sh 2.4 all 3)"
+          grep -q '^## sample-app 2.4 Debian packages$' <<< "$NOTES"
+          grep -q 'sample-app_2.4-3~<distro>_<arch>.deb' <<< "$NOTES"
+          ! grep -q tmux <<< "$NOTES"

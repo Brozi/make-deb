@@ -19,6 +19,11 @@ Options:
   -o, --out-dir DIR        Output directory (default: dist)
   -m, --maintainer NAME    Maintainer (or MAINTAINER)
   -d, --description TEXT   Short description (or DESCRIPTION)
+      --distro CODENAME    Distribution version suffix (e.g. noble)
+      --description-long TEXT
+                           Long/extended description (or DESCRIPTION_LONG)
+      --long-description TEXT
+                           Alias for --description-long
       --section SECTION    Debian section (default: utils)
       --priority PRIORITY  Debian priority (default: optional)
       --homepage URL       Project homepage (or HOMEPAGE)
@@ -28,7 +33,7 @@ Options:
 
 Environment equivalents: PACKAGE_NAME, PACKAGE_VERSION, PACKAGE_ARCH,
 PACKAGE_REVISION, SOURCE_DIR, OUT_DIR, MAINTAINER, DESCRIPTION, SECTION,
-PRIORITY, HOMEPAGE, DEPENDS, RECOMMENDS.
+PRIORITY, HOMEPAGE, DEPENDS, RECOMMENDS, DESCRIPTION_LONG, DISTRO.
 EOF
 }
 
@@ -45,6 +50,8 @@ PRIORITY="${PRIORITY:-optional}"
 HOMEPAGE="${HOMEPAGE:-}"
 DEPENDS="${DEPENDS:-}"
 RECOMMENDS="${RECOMMENDS:-}"
+DESCRIPTION_LONG="${DESCRIPTION_LONG:-${DESCRIPTION_BODY:-}}"
+DISTRO="${DISTRO:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -56,6 +63,9 @@ while [[ $# -gt 0 ]]; do
         -o|--out-dir) OUT_DIR="${2:?Missing output directory}"; shift 2 ;;
         -m|--maintainer) MAINTAINER="${2:?Missing maintainer}"; shift 2 ;;
         -d|--description) DESCRIPTION="${2:?Missing description}"; shift 2 ;;
+        --distro) DISTRO="${2:?Missing distribution codename}"; shift 2 ;;
+        --description-long|--long-description|--description-body)
+            DESCRIPTION_LONG="${2:?Missing long description}"; shift 2 ;;
         --section) SECTION="${2:?Missing section}"; shift 2 ;;
         --priority) PRIORITY="${2:?Missing priority}"; shift 2 ;;
         --homepage) HOMEPAGE="${2:?Missing homepage}"; shift 2 ;;
@@ -91,7 +101,7 @@ if [[ -e "$SOURCE_DIR/DEBIAN" || -L "$SOURCE_DIR/DEBIAN" ]]; then
     exit 1
 fi
 
-for value_name in PACKAGE_NAME PACKAGE_VERSION PACKAGE_REVISION PACKAGE_ARCH MAINTAINER DESCRIPTION SECTION PRIORITY HOMEPAGE DEPENDS RECOMMENDS; do
+for value_name in PACKAGE_NAME PACKAGE_VERSION PACKAGE_REVISION PACKAGE_ARCH MAINTAINER DESCRIPTION SECTION PRIORITY HOMEPAGE DEPENDS RECOMMENDS DISTRO; do
     value="${!value_name}"
     if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
         echo "Error: $value_name must not contain line breaks." >&2
@@ -105,6 +115,13 @@ if ! dpkg --validate-pkgname "$PACKAGE_NAME" >/dev/null 2>&1; then
 fi
 
 PACKAGE_FULL_VERSION="${PACKAGE_VERSION}-${PACKAGE_REVISION}"
+if [[ -n "$DISTRO" ]]; then
+    if [[ ! "$DISTRO" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]; then
+        echo "Error: Invalid distribution codename: $DISTRO" >&2
+        exit 2
+    fi
+    PACKAGE_FULL_VERSION+="~${DISTRO}"
+fi
 if ! dpkg --validate-version "$PACKAGE_FULL_VERSION" >/dev/null 2>&1; then
     echo "Error: Invalid Debian package version: $PACKAGE_FULL_VERSION" >&2
     exit 2
@@ -138,6 +155,19 @@ INSTALLED_SIZE="$(du -sk "$BUILD_DIR" | cut -f1)"
     [[ -z "$DEPENDS" ]] || printf 'Depends: %s\n' "$DEPENDS"
     [[ -z "$RECOMMENDS" ]] || printf 'Recommends: %s\n' "$RECOMMENDS"
     printf 'Description: %s\n' "$DESCRIPTION"
+    if [[ -n "$DESCRIPTION_LONG" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            if [[ -z "$line" ]]; then
+                printf ' .\n'
+            elif [[ "$line" == "." ]]; then
+                printf ' .\n'
+            elif [[ "$line" == " "* ]]; then
+                printf '%s\n' "$line"
+            else
+                printf ' %s\n' "$line"
+            fi
+        done <<< "$DESCRIPTION_LONG"
+    fi
 } > "$BUILD_DIR/DEBIAN/control"
 
 (
