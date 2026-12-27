@@ -20,22 +20,22 @@ Copy `scripts/build-local-deb.sh` and `.github/workflows/release-deb.yml.example
 
 Edit the `env` values near the top of the workflow:
 
-| Setting | What to configure |
-| --- | --- |
-| `UPSTREAM_REPOSITORY` | Public GitHub `owner/repository` that publishes your upstream releases |
-| `DEB_ARCHITECTURES` | Comma-separated build targets used by daily checks and tag pushes, such as `amd64,arm64` |
-| `TARGET_DISTRIBUTIONS` | Comma-separated Debian/Ubuntu codenames to build for, such as `bookworm,trixie,noble,resolute` |
-| `DEB_PACKAGE_NAME` | Valid Debian package name, such as `my-app` |
-| `DEB_SOURCE_DIR` | Payload directory created by your build step; defaults to `payload` |
-| `DEB_REVISION` | Debian packaging revision, usually `1` |
-| `DEB_MAINTAINER` | Maintainer name and email |
-| `DEB_DESCRIPTION` | Short package description |
-| `DEB_DESCRIPTION_LONG` | Extended package description |
-| `DEB_HOMEPAGE` | Project homepage |
-| `DEB_DEPENDS` | Required runtime packages, written to Debian's `Depends` field |
-| `DEB_RECOMMENDS` | Optional recommended runtime packages, written to `Recommends` |
+| Setting                | What to configure                                                                                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UPSTREAM_REPOSITORY`  | Public GitHub `owner/repository` that publishes your upstream releases                                                                                                                   |
+| `DEB_ARCHITECTURES`    | Comma-separated build targets used by daily checks and tag pushes, such as `amd64,arm64`                                                                                                 |
+| `TARGET_DISTRIBUTIONS` | Comma-separated Docker images (such as `debian:bookworm-slim,debian:trixie-slim,ubuntu:noble,ubuntu:resolute`) or `codename=image` overrides (such as `noble=ubuntu:24.04`) to build for |
+| `DEB_PACKAGE_NAME`     | Valid Debian package name, such as `my-app`                                                                                                                                              |
+| `DEB_SOURCE_DIR`       | Payload directory created by your build step; defaults to `payload`                                                                                                                      |
+| `DEB_REVISION`         | Debian packaging revision; usually `1` (defaults to `1` when the input is unset)                                                                                                         |
+| `DEB_MAINTAINER`       | Maintainer name and email                                                                                                                                                                |
+| `DEB_DESCRIPTION`      | Short package description                                                                                                                                                                |
+| `DEB_DESCRIPTION_LONG` | Extended package description                                                                                                                                                             |
+| `DEB_HOMEPAGE`         | Project homepage                                                                                                                                                                         |
+| `DEB_DEPENDS`          | Required runtime packages, written to Debian's `Depends` field                                                                                                                           |
+| `DEB_RECOMMENDS`       | Optional recommended runtime packages, written to `Recommends`                                                                                                                           |
 
-The workflow creates one matrix job per selected architecture and distribution. `amd64` runs on `ubuntu-24.04`, and `arm64` runs on `ubuntu-24.04-arm`; each job builds natively inside the selected Debian/Ubuntu container. Set `DEB_ARCHITECTURES` to `amd64`, `arm64`, or `amd64,arm64` and `TARGET_DISTRIBUTIONS` to a comma-separated list of supported codenames. Use `all` for architecture-independent packages; it cannot be combined with `amd64` or `arm64`.
+The workflow creates one matrix job per selected architecture and distribution. `amd64` runs on `ubuntu-24.04`, and `arm64` runs on `ubuntu-24.04-arm`; each job builds natively inside the selected Debian/Ubuntu container. Set `DEB_ARCHITECTURES` to `amd64`, `arm64`, or `amd64,arm64`, and set `TARGET_DISTRIBUTIONS` to a comma-separated list of Docker images with tags (such as `debian:bookworm-slim` or `ubuntu:noble`) or explicit `codename=image` overrides (such as `noble=ubuntu:24.04` or `bookworm=debian:bookworm-slim@sha256:...`). For tagged images, the package codename is derived from the tag with any trailing `-slim` removed; numeric tags, custom tags, and image digests require `codename=image`. Derived codenames must match `^[a-z0-9][a-z0-9+.-]*$`. Use `all` for architecture-independent packages; it cannot be combined with `amd64` or `arm64`.
 
 ### 3. Add your build and staging commands
 
@@ -91,41 +91,47 @@ The example workflow supports:
 
 The upstream release tag is also used as the release tag in the packaging repository. Choose a release strategy that avoids collisions with other tags in that repository.
 
-The standard GitHub-hosted `ubuntu-24.04-arm` runner is available for public repositories. Private repositories need an eligible ARM64 larger runner or should remove `arm64` from the configured/selected targets. Supported distribution codenames are `bookworm`, `trixie`, `noble`, and `resolute`; edit the workflow's image mapping to add another. Packages include the distribution codename in their Debian version suffix.
+The standard GitHub-hosted `ubuntu-24.04-arm` runner is available for public repositories. Private repositories need an eligible ARM64 larger runner or should remove `arm64` from the configured/selected targets. There is no hardcoded list of supported distributions: add any Debian or Ubuntu container image to `TARGET_DISTRIBUTIONS` (using `codename=image` when the image tag is not the desired codename or when pinning by digest). Each build job records the distribution label from `/etc/os-release` (`PRETTY_NAME` and `VERSION_CODENAME`) in a `dist/distro-<distro>-<arch>.info` file inside its workflow artifact; the publish job reads those labels for the release notes (falling back to the codename if unavailable) and uploads only the `.deb` packages and `.sha256` checksums to the GitHub Release. Packages include the distribution codename in their Debian version suffix.
 
 Scheduled checks use GitHub's `releases/latest` API: the upstream must publish GitHub Releases, and drafts and prereleases are not selected. The example is configured for public upstream repositories. For a private upstream, adapt authentication to provide access. If no upstream release is available, the workflow fails rather than selecting a tag silently.
 
 ## Configure this repository's distro variants
 
-The built-in daily and manual release workflows read `TARGET_DISTRIBUTIONS` from `package.env`. Set it to a comma-separated list of supported codenames to control which distro variants are built:
+The built-in daily and manual release workflows read `TARGET_DISTRIBUTIONS` from `package.env`. Set it to a comma-separated list of distribution entries to control which distro variants are built:
 
 ```bash
-TARGET_DISTRIBUTIONS="${TARGET_DISTRIBUTIONS:-bookworm,trixie,noble,resolute}"
+TARGET_DISTRIBUTIONS="${TARGET_DISTRIBUTIONS:-debian:bookworm-slim,debian:trixie-slim,ubuntu:noble,ubuntu:resolute}"
 ```
 
-Supported values are `bookworm`, `trixie`, `noble`, and `resolute`. Each selected target gets packages for the selected architecture(s), with the codename in the Debian version suffix (for example, `~noble`). Release notes are generated from package metadata in `package.env`, including its descriptions, maintainer, homepage, section, priority, and the configured distro list.
+There is no hardcoded allowlist of codenames; entries are comma-separated and must not duplicate a codename:
+
+- **Tagged Docker images** (for example, `debian:bookworm-slim` or `ubuntu:noble`): the codename is derived from the tag with any trailing `-slim` removed.
+- **`codename=image` overrides** (for example, `noble=ubuntu:24.04` or `bookworm=debian:bookworm-slim@sha256:...`): required for numeric tags, custom tags, or image digests.
+- **Plain codenames** (for example, `bookworm`): accepted by the release-notes script, though container-based workflows that resolve images directly require an image tag or `codename=image` override.
+
+Each codename must match `^[a-z0-9][a-z0-9+.-]*$` (the same validation used by `scripts/build-local-deb.sh`). Each selected target gets packages for the selected architecture(s), with the codename in the Debian version suffix (for example, `~noble`). Release notes are generated from package metadata in `package.env`, including its descriptions, maintainer, homepage, section, priority, and the configured distro list. Distribution labels are read from `dist/distro-*.info` (or `DISTRO_INFO_DIR` when overridden); if no metadata file is present, labels fall back to `<ImageFamily> (<codename>)` when an image reference is provided, or to `<codename>` otherwise.
 
 ## What the builder packages
 
 [`scripts/build-local-deb.sh`](scripts/build-local-deb.sh) packages the contents of a payload directory; it does not compile your application. It accepts these options:
 
-| Option | Purpose | Default |
-| --- | --- | --- |
-| `--name` | Debian package name | Required |
-| `--version` | Upstream version | Required |
-| `--source-dir` | Staged payload directory | Required |
-| `--arch` | Debian architecture | `all` |
-| `--revision` | Debian package revision | `1` |
-| `--distro` | Distribution codename to append to the package version | Empty |
-| `--out-dir` | Output directory | `dist` |
-| `--maintainer` | Maintainer name and email | Required |
-| `--description` | Short package description | Required |
-| `--description-long` | Long/extended package description | Empty |
-| `--section` | Debian package section | `utils` |
-| `--priority` | Debian package priority | `optional` |
-| `--homepage` | Project homepage | Empty |
-| `--depends` | Required runtime packages (`Depends`; sometimes called "Requires" elsewhere) | Empty |
-| `--recommends` | Recommended runtime packages (`Recommends`) | Empty |
+| Option               | Purpose                                                                      | Default    |
+| -------------------- | ---------------------------------------------------------------------------- | ---------- |
+| `--name`             | Debian package name                                                          | Required   |
+| `--version`          | Upstream version                                                             | Required   |
+| `--source-dir`       | Staged payload directory                                                     | Required   |
+| `--arch`             | Debian architecture                                                          | `all`      |
+| `--revision`         | Debian package revision                                                      | `1`        |
+| `--distro`           | Distribution codename to append to the package version                       | Empty      |
+| `--out-dir`          | Output directory                                                             | `dist`     |
+| `--maintainer`       | Maintainer name and email                                                    | Required   |
+| `--description`      | Short package description                                                    | Required   |
+| `--description-long` | Long/extended package description                                            | Empty      |
+| `--section`          | Debian package section                                                       | `utils`    |
+| `--priority`         | Debian package priority                                                      | `optional` |
+| `--homepage`         | Project homepage                                                             | Empty      |
+| `--depends`          | Required runtime packages (`Depends`; sometimes called "Requires" elsewhere) | Empty      |
+| `--recommends`       | Recommended runtime packages (`Recommends`)                                  | Empty      |
 
 The example workflow passes `DEB_DEPENDS` and `DEB_RECOMMENDS` to the builder. Set either to a comma-separated list using Debian control-file syntax, for example `libc6 (>= 2.31), curl`. Debian calls the required dependency field `Depends`; it does not have a `Requires` control field. `Recommends` lists packages that are suggested but not strictly required.
 
@@ -154,7 +160,7 @@ install -m 0755 path/to/my-app payload/usr/bin/my-app
   --revision 1 \
   --maintainer "Your Name <you@example.com>" \
   --description "A short description of my application" \
-  --homepage "https://example.com" \
+  --homepage "[https://example.com](https://example.com)" \
   --out-dir dist
 ```
 
