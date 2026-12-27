@@ -40,7 +40,7 @@ env:
   TARGET_DISTRIBUTIONS: bookworm,trixie,noble,resolute
   DEB_PACKAGE_NAME: my-app
   DEB_SOURCE_DIR: payload
-  DEB_REVISION: "1"
+  DEB_REVISION: ${{ github.event.inputs.revision }}
   DEB_MAINTAINER: "Your Name <you@example.com>"
   DEB_DESCRIPTION: "A short description of my app"
   DEB_DESCRIPTION_LONG: |
