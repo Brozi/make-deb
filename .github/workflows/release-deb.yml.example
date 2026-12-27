@@ -31,7 +31,7 @@ on:
 jobs:
   release:
     # Prevents accidental runs inside the template repo itself (rename to match your repo).
-    if: github.repository != 'Brozi/make-deb-template'
+    if: github.repository != 'Brozi/make-deb'
     permissions:
       contents: write
     uses: Brozi/make-deb/.github/workflows/reusable-release-deb.yml@main
