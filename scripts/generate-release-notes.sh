@@ -27,12 +27,70 @@ case "${TARGET_ARCH}" in
         ;;
 esac
 
-read -r -a DISTRIBUTIONS <<< "${TARGET_DISTRIBUTIONS//,/ }"
-if [[ ${#DISTRIBUTIONS[@]} -eq 0 ]]; then
-    echo "Error: TARGET_DISTRIBUTIONS must contain at least one supported codename." >&2
+IFS=',' read -r -a RAW_DISTRIBUTIONS <<< "${TARGET_DISTRIBUTIONS:-}"
+declare -a DISTROS=()
+declare -A DISTRO_IMAGES=()
+declare -A SEEN_DISTRIBUTIONS=()
+
+for raw_entry in "${RAW_DISTRIBUTIONS[@]}"; do
+    entry="$(printf '%s' "${raw_entry}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    if [[ -z "${entry}" ]]; then
+        continue
+    fi
+
+    image=""
+    if [[ "${entry}" == *"="* ]]; then
+        distro="$(printf '%s' "${entry%%=*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        image="$(printf '%s' "${entry#*=}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        if [[ -z "${distro}" || -z "${image}" ]]; then
+            echo "Error: Invalid TARGET_DISTRIBUTIONS entry '${entry}'." >&2
+            exit 2
+        fi
+    elif [[ "${entry}" == *"@"* || "${entry}" == *":"* ]]; then
+        if [[ "${entry}" == *"@"* || "${entry##*/}" != *":"* ]]; then
+            echo "Error: Specify '${entry}' as a Docker image with a tag (for example, debian:bookworm-slim) or as 'codename=image'." >&2
+            exit 2
+        fi
+        image="${entry}"
+        tag="${image##*:}"
+        distro="${tag%-slim}"
+    else
+        # Plain codename (e.g. "bookworm")
+        distro="${entry}"
+    fi
+
+    if [[ ! "${distro}" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]; then
+        echo "Error: Invalid distribution codename '${distro}' derived from '${entry}'." >&2
+        exit 2
+    fi
+    if [[ -n "${SEEN_DISTRIBUTIONS[$distro]:-}" ]]; then
+        echo "Error: Target distribution '${distro}' is listed more than once." >&2
+        exit 2
+    fi
+    SEEN_DISTRIBUTIONS["$distro"]=1
+    DISTROS+=("${distro}")
+    DISTRO_IMAGES["$distro"]="${image}"
+done
+
+if [[ ${#DISTROS[@]} -eq 0 ]]; then
+    echo "Error: TARGET_DISTRIBUTIONS must contain at least one distribution." >&2
     exit 2
 fi
-declare -A SEEN_DISTRIBUTIONS=()
+
+# Load optional labels recorded from /etc/os-release during builds (dist/distro-*.info)
+INFO_DIR="${DISTRO_INFO_DIR:-${REPO_ROOT}/dist}"
+declare -A DISTRO_LABELS=()
+if [[ -d "${INFO_DIR}" ]]; then
+    shopt -s nullglob
+    for info_file in "${INFO_DIR}"/distro-*.info; do
+        if IFS=$'\t' read -r info_distro info_label < "${info_file}"; then
+            if [[ -n "${info_distro}" && -n "${info_label}" && -z "${DISTRO_LABELS[$info_distro]:-}" ]]; then
+                DISTRO_LABELS["$info_distro"]="${info_label}"
+            fi
+        fi
+    done
+    shopt -u nullglob
+fi
 
 {
     printf '## %s %s Debian packages\n\n' "${PACKAGE_NAME}" "${VERSION}"
@@ -61,22 +119,21 @@ declare -A SEEN_DISTRIBUTIONS=()
     printf -- '- **Architectures:** %s\n' "${ARCHITECTURES[*]}"
 
     printf '\n### Distribution variants\n'
-    for distro in "${DISTRIBUTIONS[@]}"; do
-        if [[ -n "${SEEN_DISTRIBUTIONS[$distro]:-}" ]]; then
-            echo "Error: Target distribution '${distro}' is listed more than once." >&2
-            exit 2
+    for distro in "${DISTROS[@]}"; do
+        if [[ -n "${DISTRO_LABELS[$distro]:-}" ]]; then
+            label="${DISTRO_LABELS[$distro]}"
+        elif [[ -n "${DISTRO_IMAGES[$distro]:-}" ]]; then
+            image_ref="${DISTRO_IMAGES[$distro]%@*}"
+            image_name="${image_ref##*/}"
+            image_family="${image_name%%:*}"
+            if [[ -n "${image_family}" ]]; then
+                label="${image_family^} (${distro})"
+            else
+                label="${distro}"
+            fi
+        else
+            label="${distro}"
         fi
-        SEEN_DISTRIBUTIONS["$distro"]=1
-        case "${distro}" in
-            bookworm) label="Debian 12 (Bookworm)" ;;
-            trixie) label="Debian 13 (Trixie)" ;;
-            noble) label="Ubuntu 24.04 LTS (Noble)" ;;
-            resolute) label="Ubuntu 26.04 LTS (Resolute)" ;;
-            *)
-                echo "Error: Unsupported target distribution '${distro}'." >&2
-                exit 2
-                ;;
-        esac
         printf -- '- **%s** (`~%s`)\n' "${label}" "${distro}"
     done
 
