@@ -36,8 +36,9 @@ env:
   UPSTREAM_REPOSITORY: owner/upstream-repo
   # Architectures used by scheduled checks and version-tag pushes.
   DEB_ARCHITECTURES: amd64,arm64
-  # Comma-separated Debian/Ubuntu codenames to build for.
-  TARGET_DISTRIBUTIONS: bookworm,trixie,noble,resolute
+  # Comma-separated Docker images (e.g. debian:bookworm-slim,ubuntu:noble)
+  # or codename=image overrides (e.g. noble=ubuntu:24.04).
+  TARGET_DISTRIBUTIONS: debian:bookworm-slim,debian:trixie-slim,ubuntu:noble,ubuntu:resolute
   DEB_PACKAGE_NAME: my-app
   DEB_SOURCE_DIR: payload
   DEB_REVISION: ${{ github.event.inputs.revision || '1' }}
@@ -103,10 +104,9 @@ jobs:
 
           SELECTED_ARCHITECTURES="${ARCHITECTURES_INPUT:-${DEB_ARCHITECTURES}}"
           IFS=',' read -r -a ARCHITECTURES <<< "${SELECTED_ARCHITECTURES}"
-          SELECTED_DISTRIBUTIONS="${TARGET_DISTRIBUTIONS//,/ }"
-          read -r -a DISTRIBUTIONS <<< "${SELECTED_DISTRIBUTIONS}"
+          IFS=',' read -r -a DISTRIBUTIONS <<< "${TARGET_DISTRIBUTIONS}"
           if [[ "${#DISTRIBUTIONS[@]}" -eq 0 ]]; then
-            echo "::error::Set TARGET_DISTRIBUTIONS to at least one supported codename."
+            echo "::error::Set TARGET_DISTRIBUTIONS to at least one image (for example, debian:bookworm-slim)."
             exit 1
           fi
 
@@ -131,18 +131,31 @@ jobs:
             fi
             SEEN_ARCHITECTURES["$architecture"]=1
 
-            for distro in "${DISTRIBUTIONS[@]}"; do
-              distro="$(printf '%s' "${distro}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-              case "${distro}" in
-                bookworm) image="debian:bookworm-slim" ;;
-                trixie) image="debian:trixie-slim" ;;
-                noble) image="ubuntu:noble" ;;
-                resolute) image="ubuntu:resolute" ;;
-                *)
-                  echo "::error::Unsupported distribution '${distro}'. Choose bookworm, trixie, noble, or resolute."
+            for raw_entry in "${DISTRIBUTIONS[@]}"; do
+              entry="$(printf '%s' "${raw_entry}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              if [[ -z "${entry}" ]]; then
+                continue
+              fi
+              if [[ "${entry}" == *"="* ]]; then
+                distro="$(printf '%s' "${entry%%=*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+                image="$(printf '%s' "${entry#*=}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              else
+                image="${entry}"
+                if [[ "${image}" == *"@"* || "${image##*/}" != *":"* ]]; then
+                  echo "::error::Specify '${entry}' as a Docker image with a tag (for example, debian:${entry}-slim or ubuntu:${entry}) or as 'codename=image'."
                   exit 1
-                  ;;
-              esac
+                fi
+                tag="${image##*:}"
+                distro="${tag%-slim}"
+              fi
+              if [[ -z "${distro}" || -z "${image}" ]]; then
+                echo "::error::Invalid TARGET_DISTRIBUTIONS entry '${entry}'."
+                exit 1
+              fi
+              if [[ ! "${distro}" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]]; then
+                echo "::error::Invalid distribution identifier '${distro}' derived from '${entry}'."
+                exit 1
+              fi
               if [[ -n "${SEEN_DISTRIBUTIONS[$distro]:-}" ]]; then
                 echo "::error::Distribution '${distro}' was selected more than once."
                 exit 1
@@ -160,7 +173,7 @@ jobs:
           done
 
           if [[ "${MATRIX}" == "[]" ]]; then
-            echo "::error::Select at least one architecture."
+            echo "::error::Select at least one architecture and distribution."
             exit 1
           fi
           if [[ "${HAS_ALL_ARCHITECTURE}" == "true" ]] && [[ "${#ARCHITECTURES[@]}" -ne 1 ]]; then
@@ -236,6 +249,29 @@ jobs:
             "${DEPENDENCY_ARGS[@]}" \
             --out-dir dist
 
+      - name: Record distribution metadata
+        env:
+          DEB_ARCH: ${{ matrix.architecture }}
+          DEB_DISTRO: ${{ matrix.distro }}
+        shell: bash
+        run: |
+          label="${DEB_DISTRO}"
+          if [[ -r /etc/os-release ]]; then
+            label="$(
+              set +u
+              PRETTY_NAME=""
+              VERSION_CODENAME=""
+              . /etc/os-release
+              value="${PRETTY_NAME:-${DEB_DISTRO}}"
+              if [[ -n "${VERSION_CODENAME}" && "${value,,}" != *"${VERSION_CODENAME,,}"* ]]; then
+                value="${value} (${VERSION_CODENAME})"
+              fi
+              printf '%s\n' "${value}"
+            )"
+          fi
+          mkdir -p dist
+          printf '%s\t%s\n' "${DEB_DISTRO}" "${label}" > "dist/distro-${DEB_DISTRO}-${DEB_ARCH}.info"
+
       - name: Upload architecture package
         uses: actions/upload-artifact@v4
         with:
@@ -243,6 +279,7 @@ jobs:
           path: |
             dist/*.deb
             dist/*.deb.sha256
+            dist/distro-*.info
           if-no-files-found: error
 
   publish:
@@ -280,6 +317,16 @@ jobs:
           PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
           MATRIX: ${{ needs.resolve-release.outputs.matrix }}
         run: |
+          shopt -s nullglob
+          declare -A DISTRO_LABELS=()
+          for info_file in dist/distro-*.info; do
+            if IFS=$'\t' read -r info_distro info_label < "${info_file}"; then
+              if [[ -n "${info_distro}" && -n "${info_label}" && -z "${DISTRO_LABELS[$info_distro]:-}" ]]; then
+                DISTRO_LABELS["$info_distro"]="${info_label}"
+              fi
+            fi
+          done
+
           NOTES_FILE="$(mktemp)"
           ARCHITECTURES="$(jq -r '[.[].architecture] | unique | join(", ")' <<< "${MATRIX}")"
           {
@@ -304,12 +351,7 @@ jobs:
             printf -- '- **Architectures:** %s\n' "${ARCHITECTURES}"
             printf '\n### Distribution variants\n'
             while IFS= read -r distro; do
-              case "${distro}" in
-                bookworm) label="Debian 12 (Bookworm)" ;;
-                trixie) label="Debian 13 (Trixie)" ;;
-                noble) label="Ubuntu 24.04 LTS (Noble)" ;;
-                resolute) label="Ubuntu 26.04 LTS (Resolute)" ;;
-              esac
+              label="${DISTRO_LABELS[$distro]:-${distro}}"
               printf -- '- **%s** (`~%s`)\n' "${label}" "${distro}"
             done < <(jq -r '[.[].distro] | unique[]' <<< "${MATRIX}")
             printf '\n### Installation\n'
