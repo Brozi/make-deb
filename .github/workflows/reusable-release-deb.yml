@@ -1,0 +1,458 @@
+name: Reusable Debian package build and publish
+
+on:
+  workflow_call:
+    inputs:
+      upstream_repository:
+        description: "Public GitHub owner/repository publishing upstream releases"
+        required: true
+        type: string
+      package_name:
+        description: "Valid Debian package name"
+        required: true
+        type: string
+      maintainer:
+        description: "Debian maintainer name and email"
+        required: true
+        type: string
+      description:
+        description: "Short Debian package description"
+        required: true
+        type: string
+      description_long:
+        description: "Optional extended Debian package description"
+        required: false
+        type: string
+        default: ""
+      homepage:
+        description: "Optional project homepage URL"
+        required: false
+        type: string
+        default: ""
+      depends:
+        description: "Optional Debian Depends field"
+        required: false
+        type: string
+        default: ""
+      recommends:
+        description: "Optional Debian Recommends field"
+        required: false
+        type: string
+        default: ""
+      source_dir:
+        description: "Staged payload directory created by build_script"
+        required: false
+        type: string
+        default: "payload"
+      target_distributions:
+        description: "Comma-separated Docker images (e.g. debian:bookworm-slim,ubuntu:noble) or codename=image overrides (e.g. noble=ubuntu:24.04)"
+        required: false
+        type: string
+        default: "debian:bookworm-slim,debian:trixie-slim,ubuntu:noble,ubuntu:resolute"
+      default_architectures:
+        description: "Comma-separated default targets when architectures input is empty"
+        required: false
+        type: string
+        default: "amd64,arm64"
+      release_tag:
+        description: "Upstream release tag to package (empty for latest release, ignored on tag pushes)"
+        required: false
+        type: string
+        default: ""
+      revision:
+        description: "Debian packaging revision"
+        required: false
+        type: string
+        default: "1"
+      architectures:
+        description: "Comma-separated override targets: amd64, arm64, or all"
+        required: false
+        type: string
+        default: ""
+      force_build:
+        description: "Rebuild and update the release even if it already exists"
+        required: false
+        type: boolean
+        default: false
+      build_script:
+        description: "Path to the caller repository script that builds and stages the application"
+        required: false
+        type: string
+        default: "scripts/build-upstream.sh"
+
+jobs:
+  resolve-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      package_version: ${{ steps.resolve.outputs.package_version }}
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Resolve upstream release
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REPOSITORY: ${{ inputs.upstream_repository }}
+          TARGET_DISTRIBUTIONS: ${{ inputs.target_distributions }}
+          DEFAULT_ARCHITECTURES: ${{ inputs.default_architectures }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+          ARCHITECTURES_INPUT: ${{ inputs.architectures }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${UPSTREAM_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Set upstream_repository to a GitHub owner/repository."
+            exit 1
+          fi
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            SHOULD_BUILD=true
+          else
+            if [[ -n "${RELEASE_TAG_INPUT}" ]]; then
+              RELEASE_TAG="${RELEASE_TAG_INPUT}"
+            else
+              RELEASE_TAG="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest" --jq '.tag_name')"
+            fi
+
+            if [[ -z "${RELEASE_TAG}" ]]; then
+              echo "::error::No upstream release tag was found."
+              exit 1
+            fi
+
+            SHOULD_BUILD=true
+            if [[ "${FORCE_BUILD}" != "true" ]] && gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "Release ${RELEASE_TAG} already exists in ${GITHUB_REPOSITORY}; skipping."
+              SHOULD_BUILD=false
+            fi
+          fi
+
+          PACKAGE_VERSION="${RELEASE_TAG#v}"
+          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "package_version=${PACKAGE_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "should_build=${SHOULD_BUILD}" >> "${GITHUB_OUTPUT}"
+
+          SELECTED_ARCHITECTURES="${ARCHITECTURES_INPUT:-${DEFAULT_ARCHITECTURES}}"
+          IFS=',' read -r -a ARCHITECTURES <<< "${SELECTED_ARCHITECTURES}"
+          IFS=',' read -r -a DISTRIBUTIONS <<< "${TARGET_DISTRIBUTIONS}"
+
+          MATRIX='[]'
+          declare -A SEEN_ARCHITECTURES=()
+          declare -A SEEN_DISTRIBUTIONS=()
+          HAS_ALL_ARCHITECTURE=false
+
+          for raw_architecture in "${ARCHITECTURES[@]}"; do
+            architecture="$(printf '%s' "${raw_architecture}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+            if [[ -z "${architecture}" ]]; then
+              continue
+            fi
+            case "${architecture}" in
+              amd64) runner="ubuntu-24.04" ;;
+              arm64) runner="ubuntu-24.04-arm" ;;
+              all) runner="ubuntu-24.04"; HAS_ALL_ARCHITECTURE=true ;;
+              *)
+                echo "::error::Unsupported architecture '${architecture}'. Choose amd64, arm64, or all."
+                exit 1
+                ;;
+            esac
+            if [[ -n "${SEEN_ARCHITECTURES[$architecture]:-}" ]]; then
+              echo "::error::Architecture '${architecture}' was selected more than once."
+              exit 1
+            fi
+            SEEN_ARCHITECTURES["$architecture"]=1
+
+            for raw_entry in "${DISTRIBUTIONS[@]}"; do
+              entry="$(printf '%s' "${raw_entry}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              if [[ -z "${entry}" ]]; then
+                continue
+              fi
+              if [[ "${entry}" == *"="* ]]; then
+                distro="$(printf '%s' "${entry%%=*}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+                image="$(printf '%s' "${entry#*=}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              else
+                image="${entry}"
+                if [[ "${image}" == *"@"* || "${image##*/}" != *":"* ]]; then
+                  echo "::error::Specify '${entry}' as a Docker image with a tag (for example, debian:${entry}-slim or ubuntu:${entry}) or as 'codename=image'."
+                  exit 1
+                fi
+                tag="${image##*:}"
+                distro="${tag%-slim}"
+              fi
+              if [[ -z "${distro}" || -z "${image}" ]]; then
+                echo "::error::Invalid target_distributions entry '${entry}'."
+                exit 1
+              fi
+              if [[ ! "${distro}" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]; then
+                echo "::error::Invalid distribution codename '${distro}' derived from '${entry}'."
+                exit 1
+              fi
+              if [[ -n "${SEEN_DISTRIBUTIONS[$distro]:-}" ]]; then
+                echo "::error::Distribution '${distro}' was selected more than once."
+                exit 1
+              fi
+              SEEN_DISTRIBUTIONS["$distro"]=1
+              MATRIX="$(jq -c \
+                --arg architecture "${architecture}" \
+                --arg runner "${runner}" \
+                --arg distro "${distro}" \
+                --arg image "${image}" \
+                '. + [{architecture: $architecture, runner: $runner, distro: $distro, image: $image}]' \
+                <<< "${MATRIX}")"
+            done
+            SEEN_DISTRIBUTIONS=()
+          done
+
+          if [[ "${MATRIX}" == "[]" ]]; then
+            echo "::error::Select at least one architecture and distribution."
+            exit 1
+          fi
+          if [[ "${HAS_ALL_ARCHITECTURE}" == "true" && "${#SEEN_ARCHITECTURES[@]}" -ne 1 ]]; then
+            echo "::error::Architecture 'all' cannot be combined with binary architectures."
+            exit 1
+          fi
+
+          echo "matrix=${MATRIX}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    needs: resolve-release
+    if: needs.resolve-release.outputs.should_build == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-release.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+      options: --user root
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install packaging tools in target distribution
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates dpkg-dev git xz-utils curl
+
+      - name: Check out shared packaging scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .make-deb
+          persist-credentials: false
+
+      - name: Check out upstream application
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.upstream_repository }}
+          ref: ${{ needs.resolve-release.outputs.release_tag }}
+          path: upstream
+          persist-credentials: false
+
+      - name: Build and stage application
+        shell: bash
+        env:
+          BUILD_SCRIPT: ${{ inputs.build_script }}
+          PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
+          DEB_ARCH: ${{ matrix.architecture }}
+          DEB_DISTRO: ${{ matrix.distro }}
+          DEB_SOURCE_DIR: ${{ inputs.source_dir }}
+          DEB_PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "${BUILD_SCRIPT}" ]]; then
+            echo "::error::Build script '${BUILD_SCRIPT}' was not found in the caller repository."
+            exit 1
+          fi
+          bash "${BUILD_SCRIPT}"
+
+      - name: Build Debian package
+        shell: bash
+        env:
+          DEB_PACKAGE_NAME: ${{ inputs.package_name }}
+          PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+          DEB_SOURCE_DIR: ${{ inputs.source_dir }}
+          DEB_ARCH: ${{ matrix.architecture }}
+          DEB_DISTRO: ${{ matrix.distro }}
+          DEB_REVISION: ${{ inputs.revision || '1' }}
+          DEB_MAINTAINER: ${{ inputs.maintainer }}
+          DEB_DESCRIPTION: ${{ inputs.description }}
+          DEB_DESCRIPTION_LONG: ${{ inputs.description_long }}
+          DEB_HOMEPAGE: ${{ inputs.homepage }}
+          DEB_DEPENDS: ${{ inputs.depends }}
+          DEB_RECOMMENDS: ${{ inputs.recommends }}
+        run: |
+          set -euo pipefail
+          OPTIONAL_ARGS=()
+          if [[ "${DEB_DESCRIPTION_LONG:-}" =~ [^[:space:]] ]]; then
+            OPTIONAL_ARGS+=(--description-long "${DEB_DESCRIPTION_LONG}")
+          fi
+          if [[ "${DEB_HOMEPAGE:-}" =~ [^[:space:]] ]]; then
+            OPTIONAL_ARGS+=(--homepage "${DEB_HOMEPAGE}")
+          fi
+          if [[ "${DEB_DEPENDS:-}" =~ [^[:space:]] ]]; then
+            OPTIONAL_ARGS+=(--depends "${DEB_DEPENDS}")
+          fi
+          if [[ "${DEB_RECOMMENDS:-}" =~ [^[:space:]] ]]; then
+            OPTIONAL_ARGS+=(--recommends "${DEB_RECOMMENDS}")
+          fi
+          bash .make-deb/scripts/build-local-deb.sh \
+            --name "${DEB_PACKAGE_NAME}" \
+            --version "${PACKAGE_VERSION}" \
+            --source-dir "${DEB_SOURCE_DIR}" \
+            --arch "${DEB_ARCH}" \
+            --distro "${DEB_DISTRO}" \
+            --revision "${DEB_REVISION}" \
+            --maintainer "${DEB_MAINTAINER}" \
+            --description "${DEB_DESCRIPTION}" \
+            "${OPTIONAL_ARGS[@]}" \
+            --out-dir dist
+
+      - name: Record distribution metadata
+        shell: bash
+        env:
+          DEB_ARCH: ${{ matrix.architecture }}
+          DEB_DISTRO: ${{ matrix.distro }}
+        run: |
+          set -euo pipefail
+          label="${DEB_DISTRO}"
+          if [[ -r /etc/os-release ]]; then
+            label="$(
+              set +u
+              PRETTY_NAME=""
+              VERSION_CODENAME=""
+              . /etc/os-release
+              value="${PRETTY_NAME:-${DEB_DISTRO}}"
+              if [[ -n "${VERSION_CODENAME}" && "${value,,}" != *"${VERSION_CODENAME,,}"* ]]; then
+                value="${value} (${VERSION_CODENAME})"
+              fi
+              printf '%s\n' "${value}"
+            )"
+          fi
+          mkdir -p dist
+          printf '%s\t%s\n' "${DEB_DISTRO}" "${label}" > "dist/distro-${DEB_DISTRO}-${DEB_ARCH}.info"
+
+      - name: Upload architecture package
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.distro }}-${{ matrix.architecture }}
+          path: |
+            dist/*.deb
+            dist/*.deb.sha256
+            dist/distro-*.info
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve-release, build]
+    if: needs.resolve-release.outputs.should_build == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download architecture packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify packages and checksums
+        shell: bash
+        env:
+          MATRIX: ${{ needs.resolve-release.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/*.deb)
+          checksums=(dist/*.deb.sha256)
+          expected_packages="$(jq 'length' <<< "${MATRIX}")"
+          if (( ${#packages[@]} != expected_packages || ${#checksums[@]} != expected_packages )); then
+            echo "::error::Expected ${expected_packages} packages and checksums from the distro/architecture builds."
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            dpkg-deb --info "${package}"
+          done
+          (cd dist && sha256sum --check ./*.sha256)
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
+          PACKAGE_VERSION: ${{ needs.resolve-release.outputs.package_version }}
+          MATRIX: ${{ needs.resolve-release.outputs.matrix }}
+          DEB_PACKAGE_NAME: ${{ inputs.package_name }}
+          DEB_REVISION: ${{ inputs.revision || '1' }}
+          DEB_MAINTAINER: ${{ inputs.maintainer }}
+          DEB_DESCRIPTION: ${{ inputs.description }}
+          DEB_DESCRIPTION_LONG: ${{ inputs.description_long }}
+          DEB_HOMEPAGE: ${{ inputs.homepage }}
+          DEB_DEPENDS: ${{ inputs.depends }}
+          DEB_RECOMMENDS: ${{ inputs.recommends }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          declare -A DISTRO_LABELS=()
+          for info_file in dist/distro-*.info; do
+            if IFS=$'\t' read -r info_distro info_label < "${info_file}"; then
+              if [[ -n "${info_distro}" && -n "${info_label}" && -z "${DISTRO_LABELS[$info_distro]:-}" ]]; then
+                DISTRO_LABELS["$info_distro"]="${info_label}"
+              fi
+            fi
+          done
+
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "${NOTES_FILE}"' EXIT
+          ARCHITECTURES="$(jq -r '[.[].architecture] | unique | join(", ")' <<< "${MATRIX}")"
+          {
+            printf '## %s %s Debian packages\n\n' "${DEB_PACKAGE_NAME}" "${PACKAGE_VERSION}"
+            printf '%s\n\n' "${DEB_DESCRIPTION}"
+            if [[ "${DEB_DESCRIPTION_LONG:-}" =~ [^[:space:]] ]]; then
+              printf '%s\n\n' "${DEB_DESCRIPTION_LONG}"
+            fi
+            printf '### Package details\n'
+            printf -- '- **Package:** `%s`\n' "${DEB_PACKAGE_NAME}"
+            printf -- '- **Version:** `%s-%s~<distro>`\n' "${PACKAGE_VERSION}" "${DEB_REVISION}"
+            printf -- '- **Maintainer:** %s\n' "${DEB_MAINTAINER}"
+            if [[ "${DEB_HOMEPAGE:-}" =~ [^[:space:]] ]]; then
+              printf -- '- **Homepage:** %s\n' "${DEB_HOMEPAGE}"
+            fi
+            if [[ "${DEB_DEPENDS:-}" =~ [^[:space:]] ]]; then
+              printf -- '- **Depends:** %s\n' "${DEB_DEPENDS}"
+            fi
+            if [[ "${DEB_RECOMMENDS:-}" =~ [^[:space:]] ]]; then
+              printf -- '- **Recommends:** %s\n' "${DEB_RECOMMENDS}"
+            fi
+            printf -- '- **Architectures:** %s\n' "${ARCHITECTURES}"
+            printf '\n### Distribution variants\n'
+            while IFS= read -r distro; do
+              label="${DISTRO_LABELS[$distro]:-${distro}}"
+              printf -- '- **%s** (`~%s`)\n' "${label}" "${distro}"
+            done < <(jq -r '[.[].distro] | unique[]' <<< "${MATRIX}")
+            printf '\n### Installation\n'
+            printf 'Choose the package matching your distribution and architecture:\n\n'
+            printf '```bash\nsudo dpkg -i %s_<version>-%s~<distro>_<arch>.deb\n```\n' \
+              "${DEB_PACKAGE_NAME}" "${DEB_REVISION}"
+          } > "${NOTES_FILE}"
+
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --title "${DEB_PACKAGE_NAME} ${PACKAGE_VERSION}" --notes-file "${NOTES_FILE}"
+            gh release upload "${RELEASE_TAG}" dist/*.deb dist/*.deb.sha256 --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" dist/*.deb dist/*.deb.sha256 \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${DEB_PACKAGE_NAME} ${PACKAGE_VERSION}" \
+              --notes-file "${NOTES_FILE}"
+          fi
